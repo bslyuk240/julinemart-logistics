@@ -16,6 +16,7 @@ import {
   GLOBAL_SOURCING_ALLOWED_ROLES,
 } from './services/global-sourcing-utils.js';
 import { recordStaffAudit } from './services/auditLog.js';
+import { notifyVendorAboutSubmission } from './services/productSubmissionNotify.js';
 
 export async function handler(event) {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers, body: '' };
@@ -158,7 +159,7 @@ export async function handler(event) {
         .from('products')
         .update(productData)
         .eq('id', productId)
-        .select('id, slug, name, status')
+        .select('id, slug, name, status, source_submission_id')
         .single();
       if (error) return jsonResponse(500, { success: false, error: error.message });
       if (!data) return jsonResponse(404, { error: 'Product not found' });
@@ -320,6 +321,11 @@ export async function handler(event) {
         hub_id: hub_id ?? null,
       },
     });
+
+    // A pool product just went live (the DB trigger already marked its submission published).
+    if (savedProduct.status === 'published' && savedProduct.source_submission_id) {
+      await notifyVendorAboutSubmission(auth.adminClient, savedProduct.source_submission_id, 'published');
+    }
 
     return jsonResponse(isPost ? 201 : 200, { success: true, data: savedProduct });
   } catch (err) {

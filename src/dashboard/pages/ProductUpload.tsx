@@ -22,6 +22,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import RichTextEditor from '../components/RichTextEditor';
+import { PoolReviewBanner } from '../components/PoolReviewBanner';
 import { clearProductListSessionCache } from '../lib/productListSessionCache';
 import {
   toSlug,
@@ -233,6 +234,7 @@ export default function ProductUpload() {
 
   // Form state
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [poolSubmissionId, setPoolSubmissionId] = useState<string | null>(null);
   const [varAttrs, setVarAttrs] = useState<VarAttr[]>([
     { name: '', optionsRaw: '', is_variation: true },
   ]);
@@ -520,6 +522,7 @@ export default function ProductUpload() {
           return;
         }
         const p = json.data;
+        setPoolSubmissionId(p.source_submission_id || null);
 
       setForm({
         name: p.name || '',
@@ -889,6 +892,8 @@ export default function ProductUpload() {
           {form.status === 'published' ? 'Published' : 'Draft'}
         </span>
       </div>
+
+      {poolSubmissionId && <PoolReviewBanner submissionId={poolSubmissionId} />}
 
       <div className="space-y-6">
 

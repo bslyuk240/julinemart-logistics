@@ -222,6 +222,10 @@ export async function requestSubmissionInformation(adminClient, id, body, apiKey
     .eq('id', id).eq('status', submission.status)
     .select('id, status').maybeSingle();
   await recordSubmissionEvent(adminClient, id, submission.status, 'awaiting_information', 'agent', apiKeyName, `${clean.length} question(s) asked`);
+  if (data) {
+    const { notifyVendorAboutSubmission } = await import('./productSubmissionNotify.js'); // lazy: avoids a module cycle
+    await notifyVendorAboutSubmission(adminClient, id, 'question', { questions: clean.map((q) => q.question) });
+  }
   return json(200, { data: data || { id, status: submission.status }, questions_recorded: clean.length });
 }
 

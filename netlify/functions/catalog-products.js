@@ -232,6 +232,7 @@ export async function handler(event) {
       if (vendorIdResolved) b = b.eq('vendor_id', vendorIdResolved);
       else if (nearVendorIds?.length) b = b.in('vendor_id', nearVendorIds);
       if (q.type) b = b.eq('type', q.type);
+      if (['manual', 'jlo_ai_assisted', 'skola_ai'].includes(q.source)) b = b.eq('source', q.source);
       if (q.search) {
         // Split into individual terms so "electric fan" matches any product
         // whose name/description contains both words (not necessarily together).
@@ -260,7 +261,7 @@ export async function handler(event) {
       .select(
         `id, woo_product_id, name, slug, short_description, status, type,
          regular_price, sale_price, sku, stock_status, manage_stock, stock_quantity,
-         ships_from_abroad, is_virtual, sourcing_meta, seo_title, created_at,
+         ships_from_abroad, is_virtual, sourcing_meta, seo_title, created_at, source, source_submission_id,
          warranty_type, warranty_months,
          average_rating, rating_count, reviews_allowed,
          vendors!vendor_id ( id, store_name, store_slug, woocommerce_vendor_id, logo_url, banner_url, description, email, phone, intro_video_url, seller_quality_score ),

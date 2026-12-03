@@ -2,7 +2,7 @@
 
 Source: PRD "AI Product Management & Moderation System" v1.0 (3 Dec 2026).
 Repos: JLO (`julinemart-logistics-orchestrator`), Skola (`skola-workforce`).
-Status (3 Dec 2026): Phase 1 (agent API, draft RPC, Skola event routing) and Phase 2 (vendor portal "Send to pool", staff Product Pool + Quick Submit at /admin/product-pool) are live. Phase 3 (agent template, trusted photo links for view_image with a cache, per-submission AI cost from Skola task headers) is built; Phases 4–5 not started.
+Status (3 Dec 2026): Phase 1 (agent API, draft RPC, Skola event routing) and Phase 2 (vendor portal "Send to pool", staff Product Pool + Quick Submit at /admin/product-pool) are live. Phase 3 (agent template, trusted photo links for view_image with a cache, per-submission AI cost from Skola task headers) is built. Phase 4 (publish follows through to the submission via a DB trigger, AI drafts tab + review banner, vendor emails for questions/rejection/live) is built; Phase 5 not started.
 
 ## 1. What the audit found
 

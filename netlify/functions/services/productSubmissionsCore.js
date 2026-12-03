@@ -21,6 +21,7 @@ import {
   submissionProblems,
 } from './productDraftService.js';
 import { SUBMISSION_BUCKET, queueSubmission, recordSubmissionEvent } from './productSubmissionsApi.js';
+import { notifyVendorAboutSubmission } from './productSubmissionNotify.js';
 
 const MAX_VENDOR_SUBMISSIONS_PER_DAY = 50;
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -375,6 +376,7 @@ export async function staffReject(client, actor, id, body) {
     .eq('status', submission.status);
   if (updErr) return fail(500, updErr.message);
   await recordSubmissionEvent(client, id, submission.status, 'rejected', 'staff', actor.id, reason);
+  await notifyVendorAboutSubmission(client, id, 'rejected', { reason });
   return ok({ id, status: 'rejected' });
 }
 

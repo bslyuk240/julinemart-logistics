@@ -10,7 +10,7 @@ import { ArrowLeft, Inbox, Loader2, Plus, RotateCcw, XCircle } from 'lucide-reac
 import { supabase } from '../contexts/AuthContext';
 import PoolProductForm, { POOL_STATUS } from '../components/PoolProductForm';
 
-async function poolApi(path: string, body?: Record<string, unknown>) {
+export async function poolApi(path: string, body?: Record<string, unknown>) {
   const { data } = await supabase.auth.getSession();
   const res = await fetch(`/api/admin-product-submissions${path}`, {
     method: body ? 'POST' : 'GET',

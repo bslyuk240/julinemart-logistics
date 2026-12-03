@@ -46,9 +46,11 @@ interface ListProduct {
   hub: { id: string; name: string; code: string } | null;
   images: { src: string; alt: string; is_thumbnail: boolean }[];
   categories: { id: string; name: string }[];
+  source?: string | null;
+  source_submission_id?: string | null;
 }
 
-type StatusFilter = 'all' | 'draft' | 'published';
+type StatusFilter = 'all' | 'draft' | 'published' | 'ai_drafts';
 
 // Not VITE_API_BASE_URL — in this project that var is set to the Supabase
 // URL (used for Supabase edge functions elsewhere), not a Netlify functions
@@ -90,7 +92,7 @@ function parseListPage(sp: URLSearchParams): number {
 
 function parseListStatus(sp: URLSearchParams): StatusFilter {
   const s = sp.get('status');
-  if (s === 'draft' || s === 'published') return s;
+  if (s === 'draft' || s === 'published' || s === 'ai_drafts') return s;
   return 'all';
 }
 
@@ -168,8 +170,10 @@ export function ProductModerationPage() {
       const params = new URLSearchParams({
         page: String(p),
         per_page: '20',
-        status: statusFilter,
+        // AI drafts = drafts the Skola agent wrote from the Product Pool, waiting for a person.
+        status: statusFilter === 'ai_drafts' ? 'draft' : statusFilter,
       });
+      if (statusFilter === 'ai_drafts') params.set('source', 'skola_ai');
       if (search) params.set('search', search);
       if (vendorId) params.set('vendor_id', vendorId);
 
@@ -276,6 +280,7 @@ export function ProductModerationPage() {
     { label: 'All', value: 'all' },
     { label: 'Draft', value: 'draft' },
     { label: 'Published', value: 'published' },
+    { label: 'AI drafts', value: 'ai_drafts' },
   ];
 
   return (
@@ -412,6 +417,16 @@ export function ProductModerationPage() {
                     }`}>
                       {product.status}
                     </span>
+                    {product.source === 'skola_ai' && product.source_submission_id && (
+                      <a
+                        href={`/admin/product-pool/${product.source_submission_id}`}
+                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/admin/product-pool/${product.source_submission_id}`); }}
+                        className="text-xs px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 font-medium hover:bg-purple-200"
+                        title="Written by the Skola agent from a Product Pool submission"
+                      >
+                        AI · pool
+                      </a>
+                    )}
                     {/* Type badge */}
                     {product.type === 'variable' && (
                       <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 font-medium">

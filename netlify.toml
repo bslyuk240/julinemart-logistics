@@ -260,6 +260,10 @@
   timeout = 120
   schedule = "@weekly"
 
+[functions."catalogue-audit-scheduled"]
+  timeout = 30
+  schedule = "0 7 * * 1"
+
 [functions."compute-seller-metrics-scheduled"]
   timeout = 120
   schedule = "0 2 * * *"

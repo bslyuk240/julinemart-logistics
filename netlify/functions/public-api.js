@@ -70,6 +70,7 @@ import {
   listTags,
   recordAgentTaskCost,
 } from './services/productSubmissionsApi.js';
+import { createRevision, listRevisions, listProductQuality } from './services/productRevisions.js';
 import {
   readRewardsConfig,
   readRewardsSummary,
@@ -657,7 +658,7 @@ async function getRiderStatus(adminClient, id) {
 const PRODUCT_LIST_FIELDS =
   'id, name, slug, sku, status, type, regular_price, sale_price, stock_status, stock_quantity, vendor_id, average_rating, rating_count, created_at, updated_at, product_images(src, position, is_thumbnail, variation_id), product_category_map(category_id)';
 const PRODUCT_DETAIL_FIELDS =
-  `${PRODUCT_LIST_FIELDS}, description, short_description, weight, length, width, height, is_virtual, warranty_type, warranty_months`;
+  `${PRODUCT_LIST_FIELDS}, description, short_description, seo_title, seo_description, weight, length, width, height, is_virtual, warranty_type, warranty_months, product_tag_map(tag_id)`;
 
 function storefrontProductUrl(slug) {
   if (!slug) return null;
@@ -715,10 +716,15 @@ async function listProducts(adminClient, query) {
 }
 
 async function getProduct(adminClient, id) {
-  const { data, error } = await adminClient.from('products').select(PRODUCT_DETAIL_FIELDS).eq('id', id).maybeSingle();
+  const { data, error } = await adminClient.from('products').select(PRODUCT_DETAIL_FIELDS.replace('product_images(src,', 'product_images(id, alt, src,')).eq('id', id).maybeSingle();
   if (error) return json(500, { error: error.message });
   if (!data) return json(404, { error: 'Product not found' });
-  return json(200, { data: presentProduct(data) });
+  const { product_tag_map, ...row } = data;
+  // Gallery photos with ids and alt text, so an agent can suggest alt text (products.revision.create).
+  const images = (data.product_images || []).filter((i) => !i.variation_id)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+    .map((i) => ({ id: i.id, src: i.src, alt: i.alt || '' }));
+  return json(200, { data: { ...presentProduct(row), tag_ids: (product_tag_map || []).map((m) => m.tag_id), images } });
 }
 
 // Who created, last updated or deleted this product — reads the staff activity
@@ -2350,6 +2356,21 @@ export const handler = async (event) => {
     }
 
     if (segments[0] === 'products') {
+      if (segments.length === 2 && segments[1] === 'quality' && method === 'GET') {
+        const auth = await authenticateServiceApiRequest(event, 'products.quality.list');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await listProductQuality(auth.adminClient, query);
+      }
+      if (segments.length === 3 && segments[2] === 'revisions' && method === 'POST') {
+        const auth = await authenticateServiceApiRequest(event, 'products.revision.create');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await createRevision(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name);
+      }
+      if (segments.length === 3 && segments[2] === 'revisions' && method === 'GET') {
+        const auth = await authenticateServiceApiRequest(event, 'products.revision.read');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await listRevisions(auth.adminClient, segments[1]);
+      }
       if (segments.length === 1 && method === 'GET') {
         const auth = await authenticateServiceApiRequest(event, ['products.list', 'products.search']);
         if (auth.errorResponse) return auth.errorResponse;

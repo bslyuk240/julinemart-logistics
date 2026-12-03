@@ -23,6 +23,7 @@ import { supabase } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import RichTextEditor from '../components/RichTextEditor';
 import { PoolReviewBanner } from '../components/PoolReviewBanner';
+import { PendingSuggestionNotice } from './ProductSuggestions';
 import { clearProductListSessionCache } from '../lib/productListSessionCache';
 import {
   toSlug,
@@ -894,6 +895,7 @@ export default function ProductUpload() {
       </div>
 
       {poolSubmissionId && <PoolReviewBanner submissionId={poolSubmissionId} />}
+      {editId && <PendingSuggestionNotice productId={editId} />}
 
       <div className="space-y-6">
 

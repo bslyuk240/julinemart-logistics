@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useNotification } from '../../contexts/NotificationContext';
 import { buildApiUrl } from '../../lib/settingsDeveloperUtils';
 
-const EVENT_TYPES = ['order.updated', 'shipment.delayed', 'product.submission.created'];
+const EVENT_TYPES = ['order.updated', 'shipment.delayed', 'product.submission.created', 'catalogue.audit.due'];
 
 interface Capability {
   id: string;

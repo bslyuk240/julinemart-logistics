@@ -108,6 +108,7 @@ import { DashboardHome } from './dashboard/pages/DashboardHome';
 import { EmailSettingsPage } from './dashboard/pages/EmailSettings';
 import { GlobalSourcingPage } from './dashboard/pages/GlobalSourcing';
 import { ProductPoolPage, ProductPoolDetailPage } from './dashboard/pages/ProductPool';
+import { ProductSuggestionsPage, ProductSuggestionDetailPage } from './dashboard/pages/ProductSuggestions';
 import { ProductModerationPage } from './dashboard/pages/ProductModeration';
 import ProductReviewsPage from './dashboard/pages/ProductReviewsPage';
 import HomepageContent from './dashboard/pages/HomepageContent';
@@ -627,6 +628,22 @@ const sharedRoutes = [
     element: (
       <ProtectedRoute allowedRoles={['admin', 'shop_manager', 'agent', 'manager']}>
         <ProductPoolDetailPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: 'product-revisions',
+    element: (
+      <ProtectedRoute allowedRoles={['admin', 'shop_manager', 'agent', 'manager']}>
+        <ProductSuggestionsPage />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: 'product-revisions/:id',
+    element: (
+      <ProtectedRoute allowedRoles={['admin', 'shop_manager', 'agent', 'manager']}>
+        <ProductSuggestionDetailPage />
       </ProtectedRoute>
     ),
   },

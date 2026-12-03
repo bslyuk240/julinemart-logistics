@@ -60,6 +60,16 @@ import {
 import { sendWhatsAppTemplateToRecipients } from './helpers/giveawayHelpers.js';
 import { signReturnImages } from './services/privateStorage.js';
 import {
+  listSubmissions,
+  readSubmission,
+  readSubmissionImages,
+  updateSubmissionStatus,
+  requestSubmissionInformation,
+  createProductDraft,
+  updateProductDraft,
+  listTags,
+} from './services/productSubmissionsApi.js';
+import {
   readRewardsConfig,
   readRewardsSummary,
   readCustomerRewards,
@@ -2075,7 +2085,7 @@ async function sendOrSchedulePush(adminClient, body, { allowedAudiences, apiKeyN
 
 export const handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') {
-    return { statusCode: 200, headers: { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }, body: '' };
+    return { statusCode: 200, headers: { 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }, body: '' };
   }
 
   const path = String(event.path || '').replace(/^\/api\/v1\/?/, '').replace(/\/+$/, '');
@@ -2286,6 +2296,52 @@ export const handler = async (event) => {
     }
 
     // --- catalogue ---
+    // --- product submission pool + agent drafts (services/productSubmissionsApi.js) ---
+    if (segments[0] === 'product-submissions') {
+      if (segments.length === 1 && method === 'GET') {
+        const auth = await authenticateServiceApiRequest(event, 'product_submissions.list');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await listSubmissions(auth.adminClient, query);
+      }
+      if (segments.length === 2 && method === 'GET') {
+        const auth = await authenticateServiceApiRequest(event, 'product_submissions.read');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await readSubmission(auth.adminClient, segments[1]);
+      }
+      if (segments.length === 3 && segments[2] === 'images' && method === 'GET') {
+        const auth = await authenticateServiceApiRequest(event, 'product_submissions.images.read');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await readSubmissionImages(auth.adminClient, segments[1]);
+      }
+      if (segments.length === 3 && segments[2] === 'status' && method === 'POST') {
+        const auth = await authenticateServiceApiRequest(event, 'product_submissions.status.update');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await updateSubmissionStatus(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name);
+      }
+      if (segments.length === 3 && segments[2] === 'clarifications' && method === 'POST') {
+        const auth = await authenticateServiceApiRequest(event, 'product_submissions.request_information');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await requestSubmissionInformation(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name);
+      }
+    }
+    if (segments[0] === 'products' && segments[1] === 'drafts') {
+      if (segments.length === 2 && method === 'POST') {
+        const auth = await authenticateServiceApiRequest(event, 'products.draft.create');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await createProductDraft(auth.adminClient, JSON.parse(event.body || '{}'), auth.apiKey.name);
+      }
+      if (segments.length === 3 && (method === 'PUT' || method === 'POST')) {
+        const auth = await authenticateServiceApiRequest(event, 'products.draft.update');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await updateProductDraft(auth.adminClient, segments[2], JSON.parse(event.body || '{}'), auth.apiKey.name);
+      }
+    }
+    if (segments[0] === 'tags' && segments.length === 1 && method === 'GET') {
+      const auth = await authenticateServiceApiRequest(event, 'tags.list');
+      if (auth.errorResponse) return auth.errorResponse;
+      return await listTags(auth.adminClient, query);
+    }
+
     if (segments[0] === 'products') {
       if (segments.length === 1 && method === 'GET') {
         const auth = await authenticateServiceApiRequest(event, ['products.list', 'products.search']);

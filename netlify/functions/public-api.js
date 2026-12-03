@@ -68,6 +68,7 @@ import {
   createProductDraft,
   updateProductDraft,
   listTags,
+  recordAgentTaskCost,
 } from './services/productSubmissionsApi.js';
 import {
   readRewardsConfig,
@@ -2298,6 +2299,12 @@ export const handler = async (event) => {
     // --- catalogue ---
     // --- product submission pool + agent drafts (services/productSubmissionsApi.js) ---
     if (segments[0] === 'product-submissions') {
+      // After auth below: an authenticated agent call also reports its task's AI cost.
+      const withCost = async (auth, run) => {
+        const res = await run();
+        if (segments[1]) await recordAgentTaskCost(auth.adminClient, segments[1], event.headers);
+        return res;
+      };
       if (segments.length === 1 && method === 'GET') {
         const auth = await authenticateServiceApiRequest(event, 'product_submissions.list');
         if (auth.errorResponse) return auth.errorResponse;
@@ -2306,22 +2313,22 @@ export const handler = async (event) => {
       if (segments.length === 2 && method === 'GET') {
         const auth = await authenticateServiceApiRequest(event, 'product_submissions.read');
         if (auth.errorResponse) return auth.errorResponse;
-        return await readSubmission(auth.adminClient, segments[1]);
+        return await withCost(auth, () => readSubmission(auth.adminClient, segments[1]));
       }
       if (segments.length === 3 && segments[2] === 'images' && method === 'GET') {
         const auth = await authenticateServiceApiRequest(event, 'product_submissions.images.read');
         if (auth.errorResponse) return auth.errorResponse;
-        return await readSubmissionImages(auth.adminClient, segments[1]);
+        return await withCost(auth, () => readSubmissionImages(auth.adminClient, segments[1]));
       }
       if (segments.length === 3 && segments[2] === 'status' && method === 'POST') {
         const auth = await authenticateServiceApiRequest(event, 'product_submissions.status.update');
         if (auth.errorResponse) return auth.errorResponse;
-        return await updateSubmissionStatus(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name);
+        return await withCost(auth, () => updateSubmissionStatus(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name));
       }
       if (segments.length === 3 && segments[2] === 'clarifications' && method === 'POST') {
         const auth = await authenticateServiceApiRequest(event, 'product_submissions.request_information');
         if (auth.errorResponse) return auth.errorResponse;
-        return await requestSubmissionInformation(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name);
+        return await withCost(auth, () => requestSubmissionInformation(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name));
       }
     }
     if (segments[0] === 'products' && segments[1] === 'drafts') {

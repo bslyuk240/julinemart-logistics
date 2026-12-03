@@ -390,3 +390,25 @@ export async function listTags(adminClient, query) {
   if (error) return json(500, { error: error.message });
   return json(200, { data, count });
 }
+
+/**
+ * Skola sends X-Skola-Task-Id and X-Skola-Task-Cost-Usd (that task's AI spend so far) on every agent call.
+ * Kept per task so re-runs add up; ai_cost_usd is the total. Best effort: never fails the agent's call.
+ */
+export async function recordAgentTaskCost(adminClient, submissionId, headers = {}) {
+  const h = (name) => headers[name] ?? headers[name.toLowerCase()];
+  const taskId = String(h('X-Skola-Task-Id') || '').slice(0, 100);
+  const cost = Number(h('X-Skola-Task-Cost-Usd'));
+  if (!taskId || !Number.isFinite(cost) || cost < 0 || cost > 1000 || !isUuid(submissionId)) return;
+  try {
+    const { data } = await adminClient.from('product_submissions').select('ai_task_costs').eq('id', submissionId).maybeSingle();
+    if (!data) return;
+    const costs = { ...(data.ai_task_costs || {}) };
+    if ((costs[taskId] ?? -1) >= cost) return; // cost only grows within a task
+    costs[taskId] = cost;
+    const total = Object.values(costs).reduce((a, b) => a + Number(b || 0), 0);
+    await adminClient.from('product_submissions').update({ ai_task_costs: costs, ai_cost_usd: Number(total.toFixed(6)) }).eq('id', submissionId);
+  } catch (err) {
+    console.error('[productSubmissions] cost record failed', submissionId, err?.message);
+  }
+}

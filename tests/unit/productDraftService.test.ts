@@ -3,6 +3,9 @@ import {
   buildDraftPayload,
   canAgentTransition,
   missingCommercialInfo,
+  normalizeSubmissionRaw,
+  sniffImageType,
+  submissionProblems,
   sanitizeProductHtml,
   slugify,
   variationKey,
@@ -130,5 +133,48 @@ describe('capability manifest', () => {
     for (const id of ['product_submissions.list', 'product_submissions.read', 'product_submissions.images.read', 'product_submissions.status.update', 'product_submissions.request_information', 'products.draft.create', 'products.draft.update', 'tags.list']) {
       expect(ids.has(id)).toBe(true);
     }
+  });
+});
+
+describe('submission form (Send to pool / Quick Submit)', () => {
+  it('keeps only known fields and bounds numbers', () => {
+    const raw = normalizeSubmissionRaw({ name: '  Loafers ', regular_price: '-5', sale_price: '4000', evil: '<script>', condition: 'stolen', manage_stock: false, stock_quantity: 9 }, 'simple');
+    expect(raw.name).toBe('Loafers');
+    expect(raw).not.toHaveProperty('evil');
+    expect(raw.condition).toBe('');
+    expect(raw.regular_price).toBeNull();
+    expect(raw.sale_price).toBe(4000);
+    expect(raw.stock_quantity).toBeNull();
+  });
+
+  it('dedupes variations by their options and drops ones without options', () => {
+    const raw = normalizeSubmissionRaw({
+      attributes: [{ name: 'Colour', options: ['Black', 'Black', 'Brown'] }],
+      variations: [
+        { attributes: [{ name: 'Colour', value: 'Black' }], regular_price: 100 },
+        { attributes: [{ name: 'colour', value: 'black' }], regular_price: 200 },
+        { attributes: [], regular_price: 300 },
+        { attributes: [{ name: 'Colour', value: 'Brown' }], regular_price: 150, image_id: 'not-a-uuid' },
+      ],
+    }, 'variable');
+    expect(raw.attributes[0].options).toEqual(['Black', 'Brown']);
+    expect(raw.variations.map((v: any) => v.regular_price)).toEqual([100, 150]);
+    expect(raw.variations[1].image_id).toBeNull();
+    expect(raw).not.toHaveProperty('regular_price');
+  });
+
+  it('says what blocks sending', () => {
+    expect(submissionProblems({ name: '' }, 'simple', 0)).toHaveLength(3);
+    expect(submissionProblems({ name: 'x', regular_price: 100, sale_price: 100 }, 'simple', 1)).toEqual(['The sale price must be lower than the selling price.']);
+    expect(submissionProblems({ name: 'x', regular_price: 100, sale_price: null }, 'simple', 1)).toEqual([]);
+    expect(submissionProblems({ name: 'x', variations: [] }, 'variable', 1)[0]).toMatch(/variation/);
+    expect(submissionProblems({ name: 'x', variations: [{ attributes: [{ name: 'Size', value: 'L' }], regular_price: null }] }, 'variable', 1)).toEqual(['Add the selling price for L.']);
+  });
+
+  it('identifies photos by their bytes, not their label', () => {
+    expect(sniffImageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
+    expect(sniffImageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe('image/png');
+    expect(sniffImageType(new TextEncoder().encode('RIFF    WEBPVP8 '))).toBe('image/webp');
+    expect(sniffImageType(new TextEncoder().encode('<svg onload=alert(1)>'))).toBeNull();
   });
 });

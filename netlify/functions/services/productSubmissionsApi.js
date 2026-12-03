@@ -52,21 +52,22 @@ export async function recordSubmissionEvent(adminClient, submissionId, fromStatu
 }
 
 /**
- * Called by the vendor/staff entry points when a submission is sent to the pool:
- * submitted -> queued, then the signed product.submission.created event to Skola.
+ * Called by the vendor/staff entry points when a submission is sent to the pool
+ * (submitted -> queued) or when the agent's questions are answered
+ * (awaiting_information -> queued), then the signed product.submission.created event to Skola.
  * webhookDelivery retries failed deliveries; the receiving side dedupes on event id.
  */
-export async function queueSubmission(adminClient, submissionId, actorType, actorId) {
+export async function queueSubmission(adminClient, submissionId, actorType, actorId, { from = 'submitted', reason = 'submitted' } = {}) {
   const { data, error } = await adminClient
     .from('product_submissions')
     .update({ status: 'queued', updated_at: new Date().toISOString() })
     .eq('id', submissionId)
-    .eq('status', 'submitted')
-    .select('id, reference, vendor_id, type, submitted_at')
+    .eq('status', from)
+    .select('id, reference, vendor_id, type, submitted_at, product_id')
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) return null;
-  await recordSubmissionEvent(adminClient, submissionId, 'submitted', 'queued', actorType, actorId);
+  await recordSubmissionEvent(adminClient, submissionId, from, 'queued', actorType, actorId, reason === 'submitted' ? null : reason);
   await sendWebhookEvent('product.submission.created', {
     schema_version: 1,
     submission_id: data.id,
@@ -74,6 +75,9 @@ export async function queueSubmission(adminClient, submissionId, actorType, acto
     vendor_id: data.vendor_id,
     product_type: data.type,
     submitted_at: data.submitted_at,
+    // 'submitted' = new work; 'clarification_answered' = the vendor/staff answered the agent's questions.
+    reason,
+    existing_product_id: data.product_id,
   });
   return data;
 }

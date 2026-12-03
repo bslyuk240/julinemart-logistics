@@ -76,6 +76,7 @@ const MOBILE_NATIVE_PATHS = new Set([
   '/admin/custom-orders',
   '/admin/products/moderation',
   '/admin/products/upload',
+  '/admin/product-pool',
   '/admin/more',
   '/admin/settings',
 ]);
@@ -89,6 +90,7 @@ const MOBILE_NATIVE_PREFIXES = [
   '/admin/influencers/',
   '/admin/notifications/',
   '/admin/settings/',
+  '/admin/product-pool/',
 ];
 
 function isMobileNativeRoute(pathname: string): boolean {

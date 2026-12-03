@@ -17,6 +17,7 @@ import Returns from './pages/Returns';
 import Campaigns from './pages/Campaigns';
 import ProductCustomisation from './pages/ProductCustomisation';
 import CustomOrders from './pages/CustomOrders';
+import PoolProducts, { PoolProductEdit } from './pages/PoolProducts';
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, vendor, loading } = useAuth();
@@ -52,6 +53,8 @@ function AppRoutes() {
               <Route path="/"            element={<Dashboard />} />
               <Route path="/products"           element={<Products />} />
               <Route path="/products/add"      element={<AddProduct />} />
+              <Route path="/products/pool"     element={<PoolProducts />} />
+              <Route path="/products/pool/:id" element={<PoolProductEdit />} />
               <Route path="/products/edit/:id" element={<AddProduct />} />
               <Route path="/products/edit/:id/customise" element={<ProductCustomisation />} />
               <Route path="/orders"      element={<Orders />} />

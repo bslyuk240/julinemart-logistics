@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Package, Search, AlertCircle, Plus, Pencil } from 'lucide-react';
+import { Package, Search, AlertCircle, Plus, Pencil, Send } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 
@@ -46,6 +46,14 @@ export default function Products() {
           {data?.total != null && (
             <span className="text-sm text-gray-500">{data.total} total</span>
           )}
+          <button
+            onClick={() => navigate('/products/pool')}
+            className="flex items-center gap-1.5 border border-primary-300 text-primary-700 hover:bg-primary-50 text-sm font-semibold px-3 py-2 rounded-xl transition-colors"
+          >
+            <Send className="w-4 h-4" />
+            <span className="hidden sm:inline">Send to pool</span>
+            <span className="sm:hidden">Pool</span>
+          </button>
           {/* Desktop add button */}
           <button
             onClick={() => navigate('/products/add')}

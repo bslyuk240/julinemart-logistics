@@ -221,6 +221,13 @@ export const api = {
   deleteProductCustomisation: (productId: string) =>
     request<unknown>(`vendor-product-customisation?product_id=${productId}`, { method: 'DELETE' }),
 
+  /** "Send to pool": basic info + photos for a Skola agent to write up as a draft. */
+  getPoolSubmissions: (status?: string) =>
+    request<{ items: any[]; count: number }>(`vendor-product-submissions${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  getPoolSubmission: (id: string) => request<any>(`vendor-product-submissions?id=${encodeURIComponent(id)}`),
+  poolAction: (body: Record<string, unknown>) =>
+    request<any>('vendor-product-submissions', { method: 'POST', body: JSON.stringify(body) }),
+
   getCustomOrders: () => request<any[]>('vendor-custom-orders'),
 
   updateCustomOrder: (specId: string, body: object) =>

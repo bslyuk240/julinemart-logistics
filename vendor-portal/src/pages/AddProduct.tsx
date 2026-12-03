@@ -707,6 +707,16 @@ export default function AddProduct() {
         </div>
       </div>
 
+      {!isEdit && (
+        <Link to="/products/pool" className="card flex items-center justify-between gap-3 border-primary-200 bg-primary-50/50">
+          <div>
+            <p className="text-sm font-semibold text-primary-800">No time for all this?</p>
+            <p className="text-xs text-gray-600">Send photos and prices to the pool and the JulineMart team writes the listing for you.</p>
+          </div>
+          <span className="text-sm font-semibold text-primary-700 whitespace-nowrap">Send to pool →</span>
+        </Link>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* ── LEFT COLUMN ─────────────────────────────────────────────────── */}
         <div className="lg:col-span-2 space-y-5">

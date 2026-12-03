@@ -144,6 +144,7 @@ export function buildDraftPayload({ submission, vendor, content, imageUrls, exis
   if (type === 'simple') {
     payload.regular_price = nonNeg(raw.regular_price);
     payload.sale_price = nonNeg(raw.sale_price);
+    payload.cost_price = nonNeg(raw.cost_price);
     payload.sku = text(raw.sku, 64) || null;
     payload.manage_stock = !!raw.manage_stock;
     payload.stock_quantity = raw.manage_stock ? nonNeg(raw.stock_quantity) : null;
@@ -152,6 +153,7 @@ export function buildDraftPayload({ submission, vendor, content, imageUrls, exis
     // Variable: prices live on variations, as everywhere else in JLO.
     payload.regular_price = null;
     payload.sale_price = null;
+    payload.cost_price = null;
     payload.sku = null;
     payload.manage_stock = false;
     payload.stock_quantity = null;
@@ -178,6 +180,7 @@ export function buildDraftPayload({ submission, vendor, content, imageUrls, exis
         attributes: (v.attributes || []).map((a) => ({ name: text(a.name, 60), value: text(a.value, 120) })),
         regular_price: nonNeg(v.regular_price),
         sale_price: nonNeg(v.sale_price),
+        cost_price: nonNeg(v.cost_price),
         sku: text(v.sku, 64) || null,
         manage_stock: !!v.manage_stock,
         stock_quantity: v.manage_stock ? nonNeg(v.stock_quantity) : null,
@@ -215,4 +218,103 @@ export function missingCommercialInfo(submission) {
   }
   if (nonNeg(raw.weight) == null) missing.push('weight');
   return missing;
+}
+
+// ── Submission form (vendor / staff) ─────────────────────────────────────────
+
+export const MAX_SUBMISSION_PHOTOS = 15;
+const MAX_VARIATIONS = 100;
+const CONDITIONS = ['new', 'used', 'refurbished'];
+const STOCK_STATUSES = ['instock', 'outofstock', 'onbackorder'];
+
+const cleanAttrs = (attrs) =>
+  (Array.isArray(attrs) ? attrs : [])
+    .slice(0, 5)
+    .map((a) => ({ name: text(a?.name, 60), value: text(a?.value, 120) }))
+    .filter((a) => a.name && a.value);
+
+const cleanStock = (src) => ({
+  manage_stock: !!src?.manage_stock,
+  stock_quantity: src?.manage_stock ? nonNeg(src?.stock_quantity) : null,
+  stock_status: STOCK_STATUSES.includes(src?.stock_status) ? src.stock_status : 'instock',
+});
+
+/**
+ * Keeps only known submission fields, trimmed and bounded. This is the trust boundary
+ * for what vendors/staff type: anything else in the body is dropped.
+ */
+export function normalizeSubmissionRaw(input, type) {
+  const r = input && typeof input === 'object' ? input : {};
+  const raw = {
+    name: text(r.name, 200),
+    brand: text(r.brand, 100),
+    model: text(r.model, 100),
+    notes: text(r.notes, 3000),
+    specifications: text(r.specifications, 3000),
+    materials: text(r.materials, 500),
+    condition: CONDITIONS.includes(r.condition) ? r.condition : '',
+    weight: nonNeg(r.weight),
+    length: nonNeg(r.length),
+    width: nonNeg(r.width),
+    height: nonNeg(r.height),
+    ships_from_abroad: !!r.ships_from_abroad,
+  };
+  if (type === 'variable') {
+    raw.attributes = (Array.isArray(r.attributes) ? r.attributes : []).slice(0, 5)
+      .map((a) => ({ name: text(a?.name, 60), options: [...new Set((Array.isArray(a?.options) ? a.options : []).map((o) => text(o, 120)).filter(Boolean))].slice(0, 30) }))
+      .filter((a) => a.name && a.options.length);
+    const seen = new Set();
+    raw.variations = (Array.isArray(r.variations) ? r.variations : []).slice(0, MAX_VARIATIONS)
+      .map((v) => ({
+        attributes: cleanAttrs(v?.attributes),
+        regular_price: nonNeg(v?.regular_price),
+        sale_price: nonNeg(v?.sale_price),
+        cost_price: nonNeg(v?.cost_price),
+        sku: text(v?.sku, 64),
+        ...cleanStock(v),
+        image_id: isUuid(v?.image_id) ? v.image_id : null,
+      }))
+      .filter((v) => {
+        const k = variationKey(v.attributes);
+        if (!v.attributes.length || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+  } else {
+    Object.assign(raw, {
+      regular_price: nonNeg(r.regular_price),
+      sale_price: nonNeg(r.sale_price),
+      cost_price: nonNeg(r.cost_price),
+      sku: text(r.sku, 64),
+      ...cleanStock(r),
+    });
+  }
+  return raw;
+}
+
+/** What still blocks sending a submission to the pool. Empty array = ready. */
+export function submissionProblems(raw, type, uploadedPhotoCount) {
+  const problems = [];
+  if (!raw.name) problems.push('Add the product name.');
+  if (uploadedPhotoCount < 1) problems.push('Add at least one photo.');
+  const priceProblem = (p, label) => {
+    if (p.regular_price == null || p.regular_price <= 0) problems.push(`Add the selling price${label}.`);
+    else if (p.sale_price != null && p.sale_price >= p.regular_price) problems.push(`The sale price${label} must be lower than the selling price.`);
+  };
+  if (type === 'variable') {
+    if (!raw.variations?.length) problems.push('Add at least one variation (for example a colour or size you have in stock).');
+    (raw.variations || []).forEach((v) => priceProblem(v, ` for ${v.attributes.map((a) => a.value).join(' / ')}`));
+  } else {
+    priceProblem(raw, '');
+  }
+  return problems;
+}
+
+/** Image type from the file's own first bytes (never trust the browser's label). */
+export function sniffImageType(bytes) {
+  const b = bytes;
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 12 && String.fromCharCode(...b.slice(0, 4)) === 'RIFF' && String.fromCharCode(...b.slice(8, 12)) === 'WEBP') return 'image/webp';
+  return null;
 }

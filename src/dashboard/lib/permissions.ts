@@ -1,5 +1,6 @@
 import type { ElementType } from 'react';
 import {
+  Inbox,
   Home,
   LayoutDashboard,
   Package,
@@ -94,6 +95,7 @@ export const navigationSections: NavSection[] = [
     label: 'Catalog',
     items: [
       { name: 'Add Product', href: '/admin/products/upload', icon: Plus, roles: ['admin', 'shop_manager', 'manager'], requireCatalogAccess: true },
+      { name: 'Product Pool', href: '/admin/product-pool', icon: Inbox, roles: ['admin', 'shop_manager', 'manager'], requireCatalogAccess: true },
       { name: 'Product Moderation', href: '/admin/products/moderation', icon: ClipboardCheck, roles: ['admin', 'shop_manager', 'manager'], requireCatalogAccess: true },
       { name: 'Product Reviews', href: '/admin/products/reviews', icon: Star, roles: ['admin', 'shop_manager', 'manager'], requireCatalogAccess: true },
       { name: 'Global Sourcing', href: '/admin/global-sourcing', icon: Search, roles: ['admin', 'shop_manager', 'manager'], requireCatalogAccess: true },

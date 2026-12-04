@@ -71,6 +71,7 @@ import {
   recordAgentTaskCost,
 } from './services/productSubmissionsApi.js';
 import { createRevision, listRevisions, listProductQuality } from './services/productRevisions.js';
+import { applyProductUpdate } from './services/productUpdate.js';
 import {
   readRewardsConfig,
   readRewardsSummary,
@@ -658,7 +659,7 @@ async function getRiderStatus(adminClient, id) {
 const PRODUCT_LIST_FIELDS =
   'id, name, slug, sku, status, type, regular_price, sale_price, stock_status, stock_quantity, vendor_id, average_rating, rating_count, created_at, updated_at, product_images(src, position, is_thumbnail, variation_id), product_category_map(category_id)';
 const PRODUCT_DETAIL_FIELDS =
-  `${PRODUCT_LIST_FIELDS}, description, short_description, seo_title, seo_description, weight, length, width, height, is_virtual, warranty_type, warranty_months, product_tag_map(tag_id)`;
+  `${PRODUCT_LIST_FIELDS}, description, short_description, seo_title, seo_description, weight, length, width, height, is_virtual, manage_stock, warranty_type, warranty_months, product_tag_map(tag_id), product_variations(id, sku, attributes, regular_price, sale_price, manage_stock, stock_quantity, stock_status, is_active)`;
 
 function storefrontProductUrl(slug) {
   if (!slug) return null;
@@ -719,7 +720,8 @@ async function getProduct(adminClient, id) {
   const { data, error } = await adminClient.from('products').select(PRODUCT_DETAIL_FIELDS.replace('product_images(src,', 'product_images(id, alt, src,')).eq('id', id).maybeSingle();
   if (error) return json(500, { error: error.message });
   if (!data) return json(404, { error: 'Product not found' });
-  const { product_tag_map, ...row } = data;
+  const { product_tag_map, product_variations, ...row } = data;
+  row.variations = product_variations || [];
   // Gallery photos with ids and alt text, so an agent can suggest alt text (products.revision.create).
   const images = (data.product_images || []).filter((i) => !i.variation_id)
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
@@ -1184,6 +1186,13 @@ function draftSupabaseHost() {
 // Hosts whose URLs are kept as-is (the campaign pages already render these).
 function draftIsOwnMediaHost(hostname) {
   return hostname === 'res.cloudinary.com' || (!!draftSupabaseHost() && hostname === draftSupabaseHost());
+}
+// Photo URLs an agent may add to a live product (products.update): kept as-is, never fetched.
+function isAllowedProductImageUrl(value) {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' && (draftIsOwnMediaHost(u.hostname) || TRUSTED_MEDIA_HOSTS.has(u.hostname));
+  } catch { return false; }
 }
 
 function sniffImageType(buf) {
@@ -2092,7 +2101,7 @@ async function sendOrSchedulePush(adminClient, body, { allowedAudiences, apiKeyN
 
 export const handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') {
-    return { statusCode: 200, headers: { 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }, body: '' };
+    return { statusCode: 200, headers: { 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Authorization' }, body: '' };
   }
 
   const path = String(event.path || '').replace(/^\/api\/v1\/?/, '').replace(/\/+$/, '');
@@ -2385,6 +2394,11 @@ export const handler = async (event) => {
         const auth = await authenticateServiceApiRequest(event, 'products.read');
         if (auth.errorResponse) return auth.errorResponse;
         return await getProduct(auth.adminClient, segments[1]);
+      }
+      if (segments.length === 2 && method === 'PATCH') {
+        const auth = await authenticateServiceApiRequest(event, 'products.update');
+        if (auth.errorResponse) return auth.errorResponse;
+        return await applyProductUpdate(auth.adminClient, segments[1], JSON.parse(event.body || '{}'), auth.apiKey.name, isAllowedProductImageUrl);
       }
     }
     if (segments[0] === 'categories' && segments.length === 1 && method === 'GET') {

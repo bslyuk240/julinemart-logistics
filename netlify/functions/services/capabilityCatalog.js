@@ -759,7 +759,7 @@ export const CAPABILITIES = [
   },
   {
     id: 'products.read', domain: 'catalogue', name: 'Read Product',
-    description: 'Full detail for one product, including category_ids, tag_ids, SEO fields, gallery images (id, src, alt), updated_at, image_url and product_url. Excludes internal cost/sourcing fields.',
+    description: 'Full detail for one product, including category_ids, tag_ids, SEO fields, gallery images (id, src, alt), variations (id, sku, attributes, prices, stock, is_active), manage_stock, updated_at, image_url and product_url. Excludes internal cost/sourcing fields.',
     operation_type: 'read', side_effect_type: 'none', risk_level: 'low',
     http_method: 'GET', endpoint: '/products/:id',
     input_schema: { product_id: 'string (uuid)' },
@@ -863,7 +863,7 @@ export const CAPABILITIES = [
   },
   {
     id: 'products.revision.create', domain: 'catalogue', name: 'Suggest Changes To A Product',
-    description: 'Suggest better content for an existing product, with a reason per changed field. The product stays unchanged until a person approves some or all of it on the Suggested Changes page. Read the product first (products.read) and send its updated_at as base_updated_at; if the product changes before review, the suggestion is dropped and you can suggest again. Only content can change: never price, stock, status, vendor or SKU. A new suggestion replaces any older one still waiting for the same product.',
+    description: 'Suggest better content for an existing product, with a reason per changed field. The product stays unchanged until a person approves some or all of it on the Suggested Changes page. Read the product first (products.read) and send its updated_at as base_updated_at; if the product changes before review, the suggestion is dropped and you can suggest again. Only content can change here; price, stock, status, vendor, SKU, photos and physical details go through products.update. A new suggestion replaces any older one still waiting for the same product.',
     operation_type: 'create', side_effect_type: 'internal_write', risk_level: 'medium',
     http_method: 'POST', endpoint: '/products/:id/revisions',
     input_schema: { product_id: 'string (uuid)', base_updated_at: 'string (updated_at from products.read)', changes: '{ name?, short_description? (HTML), description? (HTML), seo_title? (<=160), seo_description? (<=320), category_ids? uuid[], tag_ids? uuid[], image_alts?: [{ image_id, alt }] } (send only what should change)', reasons: '{ <field>: string } one reason per changed field', agent_id: 'optional string', task_id: 'optional string' },
@@ -887,6 +887,15 @@ export const CAPABILITIES = [
     input_schema: { vendor_id: 'optional uuid', limit: 'number (max 100, default 25)', offset: 'number' },
     supports_pagination: true, supports_filtering: true, supports_search: false,
     idempotency_required: false, approval_recommended: false, enabled: true,
+  },
+  {
+    id: 'products.update', domain: 'catalogue', name: 'Change Product Commercial And Physical Details',
+    description: 'Change a product directly (no JLO review, so it is held for a person’s approval first): price and sale price, stock, status (draft, published, archived), vendor, SKU, is_virtual, weight and dimensions, warranty, slug, type, per-variation price/stock/SKU/active, and the photo gallery (send images as the whole gallery in order: { id } keeps a photo, { src, alt } adds one from a trusted https URL, photos left out are removed, the first is the main photo). Send only what changes, with base_updated_at from products.read and a reason. Text, SEO and categories go through products.revision.create instead.',
+    operation_type: 'update', side_effect_type: 'internal_write', risk_level: 'high',
+    http_method: 'PATCH', endpoint: '/products/:id',
+    input_schema: { product_id: 'string (uuid)', base_updated_at: 'string (updated_at from products.read)', reason: 'string: why, for the person approving', changes: '{ regular_price?, sale_price? (number|null), manage_stock?, stock_quantity?, stock_status? (instock|outofstock|onbackorder), status? (draft|published|archived), vendor_id?, sku?, is_virtual?, weight?, length?, width?, height?, warranty_type? (none|manufacturer|seller|extended), warranty_months? (1-240|null), slug?, type? (simple|variable), variations?: [{ id, regular_price?, sale_price?, stock_quantity?, stock_status?, manage_stock?, sku?, is_active? }], images?: [{ id } | { src, alt }] }', agent_id: 'optional string', task_id: 'optional string' },
+    supports_pagination: false, supports_filtering: false, supports_search: false,
+    idempotency_required: false, approval_recommended: true, enabled: true,
   },
   {
     id: 'products.pricing.calculate', domain: 'catalogue', name: 'Calculate Marketplace Price',

@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import { checkRateLimit } from '../services/rate-limit.js';
 import { computeInfluencerShippingDiscount as computeShippingDiscount } from '../services/influencer-order-sale.js';
 import { validateVoucherItems } from '../services/voucher-scope.js';
+import { authenticateCustomer } from '../services/customerAuth.js';
 
 export { validateVoucherItems };
 
@@ -87,6 +88,14 @@ export async function validateVoucher(supabase, couponCode, orderData) {
     if (voucher.valid_until && new Date(voucher.valid_until) < now) {
       console.log(`❌ Voucher expired: ${voucher.code}`);
       await markVoucherExpired(supabase, voucher.id);
+      return null;
+    }
+
+    // Account-bound voucher: callers that don't pass the verified customerId are refused.
+    if (voucher.owner_customer_id && voucher.owner_customer_id !== orderData.customerId) {
+      orderData.rejection = orderData.customerId
+        ? 'This voucher belongs to a different account.'
+        : 'Sign in to the account this voucher was issued to, to use it.';
       return null;
     }
 
@@ -367,15 +376,21 @@ export async function handler(event) {
   const orderData = {
     customerEmail: payload.customer_email || payload.email || '',
     customerName: payload.customer_name || '',
+    customerId: null,
   };
+  if (event.headers?.authorization || event.headers?.Authorization) {
+    try {
+      orderData.customerId = (await authenticateCustomer(event)).userId || null;
+    } catch { /* treated as a guest */ }
+  }
 
   try {
     const voucher = await validateVoucher(supabase, couponCode, orderData);
     if (!voucher) {
       return {
-        statusCode: 404,
+        statusCode: orderData.rejection ? 403 : 404,
         headers,
-        body: JSON.stringify({ success: false, error: 'Voucher not found or not valid' }),
+        body: JSON.stringify({ success: false, error: orderData.rejection || 'Voucher not found or not valid' }),
       };
     }
 

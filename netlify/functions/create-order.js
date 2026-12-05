@@ -396,7 +396,7 @@ export async function handler(event) {
     if (voucher_code?.trim()) {
       const { data: voucher } = await adminClient
         .from('campaign_vouchers')
-        .select('id, code, discount_type, discount_value, shipping_discount_type, shipping_discount_value, max_uses, current_uses, valid_from, valid_until, status, campaign_id, product_ids, product_skus, vendor_ids, category_ids, gift_box_skus, gift_occasion_slugs, gift_recipient_slugs')
+        .select('id, code, discount_type, discount_value, shipping_discount_type, shipping_discount_value, max_uses, current_uses, max_uses_per_customer, owner_customer_id, valid_from, valid_until, status, campaign_id, product_ids, product_skus, vendor_ids, category_ids, gift_box_skus, gift_occasion_slugs, gift_recipient_slugs')
         .eq('code', voucher_code.trim().toUpperCase())
         .eq('status', 'active')
         .maybeSingle();
@@ -411,6 +411,33 @@ export async function handler(event) {
       }
       if (voucher.max_uses != null && voucher.current_uses >= voucher.max_uses) {
         return jsonResponse(400, { error: 'Voucher has reached its usage limit' });
+      }
+      // Account-bound voucher: only its owner, signed in, may use it.
+      if (voucher.owner_customer_id && voucher.owner_customer_id !== authedCustomerId) {
+        return jsonResponse(403, {
+          error: authedCustomerId
+            ? 'This voucher belongs to a different account.'
+            : 'Sign in to the account this voucher was issued to, to use it.',
+          code: 'voucher_owner_mismatch',
+        });
+      }
+      // Per-customer limit, by normalised email over this voucher's non-cancelled orders.
+      // shortcut: two simultaneous checkouts by the same email can both pass; move into claim_voucher_use if abused.
+      const voucherEmail = (customer_email || '').trim().toLowerCase();
+      if (voucher.max_uses_per_customer > 0 && voucherEmail) {
+        const { count, error: perCustErr } = await adminClient
+          .from('orders')
+          .select('id', { count: 'exact', head: true })
+          .eq('metadata->>voucher_code', voucher.code)
+          .eq('customer_email', voucherEmail)
+          .neq('overall_status', 'cancelled');
+        if (perCustErr) {
+          console.error('create-order: per-customer voucher check failed', perCustErr.message);
+          return jsonResponse(503, { error: 'Could not apply the voucher. Please try again.' });
+        }
+        if (count >= voucher.max_uses_per_customer) {
+          return jsonResponse(400, { error: 'You have already used this voucher the maximum number of times.' });
+        }
       }
 
       // Product / vendor / category restrictions are enforced here, on the

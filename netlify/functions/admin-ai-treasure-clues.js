@@ -52,9 +52,10 @@ Write:
 - hero_headline: max 8 words, exciting.
 - hero_subtitle: one sentence under 18 words.
 - prize_description: one short sentence describing the prize from the voucher facts given. Do not invent value or products.
+- share_message: a WhatsApp post inviting people to join, 2-4 short lines, at most 2 emoji, naming the prize. No link (one is added automatically).
 Friendly, direct Nigerian tone. Do not invent facts (dates, prize value, partners) that are not given.
 
-Return ONLY valid JSON, no markdown: {"public_title":"","description":"","hero_headline":"","hero_subtitle":"","prize_description":""}`;
+Return ONLY valid JSON, no markdown: {"public_title":"","description":"","hero_headline":"","hero_subtitle":"","prize_description":"","share_message":""}`;
 
 function stripHtml(s) {
   return String(s || '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
@@ -196,7 +197,7 @@ export function buildCopyPrompt({ huntTitle, communityName, startDate, endDate, 
     .join('\n');
 }
 
-const COPY_LIMITS = { public_title: 80, description: 900, hero_headline: 120, hero_subtitle: 200, prize_description: 200 };
+const COPY_LIMITS = { public_title: 80, description: 900, hero_headline: 120, hero_subtitle: 200, prize_description: 200, share_message: 600 };
 
 async function handleCopy(body) {
   const current = {};

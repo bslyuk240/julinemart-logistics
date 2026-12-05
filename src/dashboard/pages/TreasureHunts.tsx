@@ -3,10 +3,12 @@ import {
   Map as MapIcon, Plus, Edit, Loader2, Users, X, ArrowUp, ArrowDown, Trash2, Search,
   Lock, CheckCircle, AlertTriangle, Trophy, RefreshCw, Rocket, Sparkles,
   Smartphone,
+  Share2,
 } from 'lucide-react';
 import { supabase, useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import { logActivity } from '../lib/logActivity';
+import { huntShareText, loadHuntShareImage, shareHunt } from '../lib/shareHunt';
 import { checkHuntReadiness, type ReadinessProduct, type ReadinessResult } from '../lib/treasureHuntReadiness';
 
 // Community Treasure Hunt admin (Campaign Engine kind #3). Same conventions as
@@ -37,7 +39,11 @@ interface HuntRow {
   app_participation_mode: AppMode;
   allowed_app_environments: string[];
   reference_code: string | null;
+  prize_product_id: string | null;
+  share_message: string | null;
 }
+
+const STOREFRONT = (import.meta.env.VITE_STOREFRONT_URL || 'https://julinemart.com').replace(/\/$/, '');
 
 type AppMode = 'off' | 'recommend' | 'require';
 
@@ -65,7 +71,7 @@ interface ClueSuggestion {
 }
 
 // Public page fields the AI can draft (mode "copy" of admin-ai-treasure-clues).
-const COPY_FIELDS = ['public_title', 'description', 'hero_headline', 'hero_subtitle', 'grand_prize_description'] as const;
+const COPY_FIELDS = ['public_title', 'description', 'hero_headline', 'hero_subtitle', 'grand_prize_description', 'share_message'] as const;
 type CopyField = (typeof COPY_FIELDS)[number];
 // The function names the prize field prize_description.
 const copyKey = (f: CopyField) => (f === 'grand_prize_description' ? 'prize_description' : f);
@@ -132,6 +138,9 @@ interface FormState {
   prize_valid_days: number;
   app_mode: AppMode;
   app_envs: string[];
+  prize_product_id: string;
+  prize_product_name: string;
+  share_message: string;
   contact_name: string;
   contact_phone: string;
   contact_email: string;
@@ -143,6 +152,7 @@ const emptyForm: FormState = {
   hero_headline: '', hero_subtitle: '', hero_image: '', start_date: '', end_date: '',
   grand_prize_voucher_id: '', grand_prize_description: '', prize_valid_days: 30,
   app_mode: 'off', app_envs: DEFAULT_APP_ENVS,
+  prize_product_id: '', prize_product_name: '', share_message: '',
   contact_name: '', contact_phone: '', contact_email: '', notes: '',
 };
 
@@ -204,6 +214,9 @@ export function TreasureHuntsPage() {
   const [search, setSearch] = useState('');
   const [searchResults, setSearchResults] = useState<{ id: string; name: string; sku: string | null }[]>([]);
   const [searching, setSearching] = useState(false);
+  const [rewardSearch, setRewardSearch] = useState('');
+  const [rewardResults, setRewardResults] = useState<{ id: string; name: string; sku: string | null }[]>([]);
+  const [shareImage, setShareImage] = useState<File | null>(null);
 
   const [monitorHunt, setMonitorHunt] = useState<HuntRow | null>(null);
 
@@ -232,7 +245,7 @@ export function TreasureHuntsPage() {
     setLoading(true);
     const { data, error } = await supabase
       .from('campaigns')
-      .select('id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, community_name, grand_prize_voucher_id, grand_prize_description, treasure_hunt_prize_valid_days, treasure_hunt_finalized_at, treasure_hunt_result, hero_config, created_at, app_participation_mode, allowed_app_environments, reference_code')
+      .select('id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, community_name, grand_prize_voucher_id, grand_prize_description, treasure_hunt_prize_valid_days, treasure_hunt_finalized_at, treasure_hunt_result, hero_config, created_at, app_participation_mode, allowed_app_environments, reference_code, prize_product_id, share_message')
       .eq('campaign_kind', 'treasure_hunt')
       .order('created_at', { ascending: false });
     if (error) {
@@ -302,6 +315,11 @@ export function TreasureHuntsPage() {
       categoryHint: r.category_hint || '',
       instructions: r.instructions || '',
     })));
+    const { data: prizeProduct } = h.prize_product_id
+      ? await supabase.from('products').select('name').eq('id', h.prize_product_id).maybeSingle()
+      : { data: null };
+    setShareImage(null);
+    if (h.prize_product_id) loadHuntShareImage(`${STOREFRONT}/api/campaigns/${h.slug}/share-image`).then(setShareImage);
     setForm({
       internal_name: h.internal_name,
       public_title: h.public_title,
@@ -318,6 +336,9 @@ export function TreasureHuntsPage() {
       prize_valid_days: h.treasure_hunt_prize_valid_days ?? 30,
       app_mode: h.app_participation_mode || 'off',
       app_envs: h.allowed_app_environments?.length ? h.allowed_app_environments : DEFAULT_APP_ENVS,
+      prize_product_id: h.prize_product_id || '',
+      prize_product_name: prizeProduct?.name || '',
+      share_message: h.share_message || '',
       contact_name: priv?.community_contact_name || '',
       contact_phone: priv?.community_contact_phone || '',
       contact_email: priv?.community_contact_email || '',
@@ -340,6 +361,26 @@ export function TreasureHuntsPage() {
     setSearching(false);
     if (error) notification.error('Product search failed', error.message);
     else setSearchResults(data || []);
+  }
+
+  async function searchReward() {
+    const q = rewardSearch.trim().replace(/[%,()]/g, ' ');
+    if (q.length < 2) return;
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, name, sku')
+      .eq('status', 'published')
+      .or(`name.ilike.%${q}%,sku.ilike.%${q}%`)
+      .order('name')
+      .limit(8);
+    if (error) notification.error('Product search failed', error.message);
+    else setRewardResults(data || []);
+  }
+
+  async function shareSavedHunt() {
+    if (!editing) return;
+    const r = await shareHunt(huntShareText(editing.share_message, `${STOREFRONT}/campaigns/${editing.slug}?src=staff_share`), shareImage);
+    if (r === 'copied') notification.success('Copied', 'Message and join link copied. Paste it into WhatsApp.');
   }
 
   function addTreasure(p: { id: string; name: string }) {
@@ -462,6 +503,8 @@ export function TreasureHuntsPage() {
         treasure_hunt_prize_valid_days: Math.max(1, Number(form.prize_valid_days) || 30),
         app_participation_mode: form.app_mode,
         allowed_app_environments: form.app_envs,
+        prize_product_id: form.prize_product_id || null,
+        share_message: form.share_message.trim() || null,
         hero_config: {
           ...originalHero,
           headline: form.hero_headline.trim() || form.public_title.trim(),
@@ -555,7 +598,7 @@ export function TreasureHuntsPage() {
       ids.length ? supabase.from('products').select(cols).in('id', ids) : Promise.resolve({ data: [] as ReadinessProduct[] }),
       prizeIds.length ? supabase.from('products').select(cols).in('id', prizeIds) : Promise.resolve({ data: [] as ReadinessProduct[] }),
     ]);
-    return checkHuntReadiness({
+    const result = checkHuntReadiness({
       startDate: form.start_date ? new Date(form.start_date).toISOString() : null,
       endDate: form.end_date ? new Date(form.end_date).toISOString() : null,
       treasures: treasures.map((t) => ({ productId: t.productId, clueText: t.clueText })),
@@ -563,6 +606,11 @@ export function TreasureHuntsPage() {
       prizeVoucher: voucher,
       prizeProducts: (pp || []) as ReadinessProduct[],
     });
+    if (form.prize_product_id && prizeIds.length && !prizeIds.includes(form.prize_product_id)) {
+      result.warnings.push('The reward product is not one of the products the prize voucher works on. The winner could not use it on that item.');
+    }
+    if (!form.prize_product_id) result.warnings.push('No reward product picked: shared posts will go out without a photo.');
+    return result;
   }
 
   async function handleCheck() {
@@ -777,6 +825,75 @@ export function TreasureHuntsPage() {
                 <div>
                   <label className={labelCls}>Winner voucher valid for (days)</label>
                   <input type="number" min={1} className={inputCls} value={form.prize_valid_days} onChange={(e) => set({ prize_valid_days: Number(e.target.value) })} />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Reward product (its photo is used when the hunt is shared)</label>
+                  {form.prize_product_id ? (
+                    <div className="flex items-center gap-2 text-sm">
+                      <span className="flex-1 rounded-lg border border-gray-200 px-3 py-2">{form.prize_product_name || form.prize_product_id}</span>
+                      <button onClick={() => set({ prize_product_id: '', prize_product_name: '' })} className="text-xs text-gray-600 hover:underline">Change</button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex gap-2">
+                        <input
+                          className={inputCls}
+                          value={rewardSearch}
+                          placeholder="Search by name or SKU"
+                          onChange={(e) => setRewardSearch(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); searchReward(); } }}
+                        />
+                        <button onClick={searchReward} className="px-3 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">Search</button>
+                      </div>
+                      {rewardResults.map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => {
+                            set({ prize_product_id: p.id, prize_product_name: p.name, ...(form.grand_prize_description.trim() ? {} : { grand_prize_description: p.name }) });
+                            setRewardResults([]);
+                            setRewardSearch('');
+                          }}
+                          className="block w-full text-left text-sm px-3 py-1.5 rounded hover:bg-purple-50"
+                        >
+                          {p.name}{p.sku ? <span className="text-gray-400"> · {p.sku}</span> : null}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-gray-500 mt-1">Pick the same item the prize voucher is limited to. Its page link is never shared; only the winner's voucher works on it.</p>
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Share message (posted under the reward photo, then a "Join the hunt" link)</label>
+                  <textarea
+                    rows={4}
+                    maxLength={1000}
+                    className={inputCls}
+                    value={form.share_message}
+                    placeholder={'Christmas Treasure Hunt with Class of 2010!\nSolve 5 clues on JulineMart and win a solar standing fan.'}
+                    onChange={(e) => set({ share_message: e.target.value })}
+                  />
+                  <AiPick value={copyDraft.share_message} current={form.share_message} onUse={() => applyCopy(['share_message'])} />
+                  {editing ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-3">
+                      <button onClick={shareSavedHunt} className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white rounded-lg text-sm hover:bg-purple-700">
+                        <Share2 className="w-4 h-4" /> Share hunt
+                      </button>
+                      <button
+                        onClick={() => navigator.clipboard.writeText(huntShareText(editing.share_message, `${STOREFRONT}/campaigns/${editing.slug}?src=staff_share`)).then(() => notification.success('Copied', 'Message and join link copied.'))}
+                        className="text-sm text-purple-700 hover:underline"
+                      >
+                        Copy message
+                      </button>
+                      {editing.prize_product_id && (
+                        <a href={`${STOREFRONT}/api/campaigns/${editing.slug}/share-image`} target="_blank" rel="noreferrer" className="text-sm text-purple-700 hover:underline">
+                          Open photo
+                        </a>
+                      )}
+                      <span className="text-xs text-gray-500">Shares the saved version: save first after changes.{shareImage ? '' : ' No photo yet, so only text is shared.'}</span>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-gray-500 mt-1">Save the hunt to share it.</p>
+                  )}
                 </div>
               </section>
 

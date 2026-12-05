@@ -13,7 +13,8 @@ export type CampaignSectionType =
   | 'reviews'
   | 'media_gallery'
   | 'cta_footer'
-  | 'giveaway_entry';
+  | 'giveaway_entry'
+  | 'treasure_hunt';
 
 export type CampaignStatus = 'draft' | 'scheduled' | 'active' | 'paused' | 'expired' | 'archived';
 
@@ -24,7 +25,72 @@ export type CampaignTargetType = 'vendor' | 'category' | 'product' | 'collection
 // 'giveaway' campaigns use the giveaway_* fields below instead of (or in
 // addition to) product_selection_rules, and render a `giveaway_entry` section
 // rather than (or alongside) `products`/`offer`.
-export type CampaignKind = 'merchandising' | 'giveaway';
+export type CampaignKind = 'merchandising' | 'giveaway' | 'treasure_hunt';
+
+// Community Treasure Hunt (Campaign Engine kind #3). Answers (which product
+// each clue points at) never leave the server: customers only ever see
+// TreasureHuntProgress / TreasureHuntPublicStatus, returned by the
+// treasure-hunt-* functions. CampaignTreasure is the admin-only shape.
+export interface CampaignTreasure {
+  id: string;
+  campaignId: string;
+  productId: string;
+  clueText: string;
+  categoryHint?: string | null;
+  instructions?: string | null;
+  sequencePosition: number;
+}
+
+export interface TreasureHuntClue {
+  position: number;
+  text: string;
+  category_hint: string | null;
+  instructions: string | null;
+}
+
+/** Response of treasure-hunt-join / -progress / -submit-answer (snake_case, as returned). */
+export interface TreasureHuntProgress {
+  campaign_id: string;
+  slug: string;
+  title: string;
+  ends_at: string | null;
+  is_open: boolean;
+  finalized: boolean;
+  total_clues: number;
+  joined: boolean;
+  status?: 'in_progress' | 'completed' | 'disqualified';
+  submitted_count?: number;
+  clue?: TreasureHuntClue;
+  // After closure only:
+  correct_count?: number | null;
+  answers?: { position: number; correct: boolean }[];
+  is_winner?: boolean;
+  voucher_code?: string | null;
+}
+
+export interface TreasureHuntPublicResult {
+  participants: number;
+  completed: number;
+  prize_description: string | null;
+  winner_display_name: string | null;
+  reward_status: 'issued' | 'no_winner' | 'no_prize_configured';
+}
+
+/** Response of treasure-hunt-public-status (no login). */
+export interface TreasureHuntPublicStatus {
+  campaign_id: string;
+  status: CampaignStatus;
+  starts_at: string | null;
+  ends_at: string | null;
+  is_open: boolean;
+  community_name: string | null;
+  total_clues: number;
+  participants: number;
+  completed: number;
+  prize_secured: boolean;
+  finalized: boolean;
+  result: TreasureHuntPublicResult | null;
+}
 
 export type GiveawayEntryStatus = 'valid' | 'duplicate' | 'invalid';
 export type GiveawayRewardTier = 'early_bird' | 'standard';
@@ -240,6 +306,9 @@ export interface Campaign {
   grandPrizeVoucherId?: string | null;
   grandPrizeDescription?: string | null;
   consolationVoucherId?: string | null;
+
+  // Treasure hunt fields — only meaningful when campaignKind is 'treasure_hunt'.
+  communityName?: string | null;
 
   createdAt: string;
   updatedAt: string;

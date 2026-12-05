@@ -139,6 +139,7 @@ import SupportChatView from './dashboard/pages/SupportChatView';
 import { VouchersPage } from './dashboard/pages/Vouchers';
 import { CampaignsPage } from './dashboard/pages/Campaigns';
 import { GiveawaysPage } from './dashboard/pages/Giveaways';
+import { TreasureHuntsPage } from './dashboard/pages/TreasureHunts';
 import DrawLivePage from './dashboard/pages/DrawLive';
 import { CustomersPage } from './dashboard/pages/Customers';
 import { VendorsPage } from './dashboard/pages/Vendors';
@@ -677,6 +678,7 @@ const adminOnlyRoutes: AdminRouteConfig[] = [
   { path: 'vouchers', element: <VouchersRoute /> },
   { path: 'campaigns', element: <CampaignsRoute />, allowedRoles: ['admin', 'manager', 'social_media_manager'] },
   { path: 'giveaways', element: <GiveawaysRoute />, allowedRoles: ['admin', 'manager'] },
+  { path: 'treasure-hunts', element: <TreasureHuntsPage />, allowedRoles: ['admin', 'manager'] },
   { path: 'vendors', element: <VendorsRoute />, allowedRoles: ['admin', 'manager'] },
   { path: 'seller-verifications', element: <SellerVerificationsRoute />, allowedRoles: ['admin', 'manager'] },
   { path: 'riders', element: <RidersRoute />, allowedRoles: ['admin', 'manager'] },

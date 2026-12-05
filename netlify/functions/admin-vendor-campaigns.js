@@ -55,7 +55,7 @@ export async function handler(event) {
         .from('campaigns')
         .select(`
           id, slug, public_title, status, approval_status, submitted_via, submitted_at, reviewed_at, review_notes,
-          hero_config, offer_config, secret_code, grand_prize_description, created_at, updated_at,
+          hero_config, offer_config, grand_prize_description, created_at, updated_at,
           vendors ( id, store_name, email, city, state, woocommerce_vendor_id )
         `)
         .not('submitted_via', 'is', null)

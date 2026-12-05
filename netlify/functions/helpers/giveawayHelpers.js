@@ -67,12 +67,21 @@ export function normalizeNigerianPhone(raw) {
   return trimmed.startsWith('0') ? `+234${trimmed.slice(1)}` : trimmed;
 }
 
+/** campaign_secrets embed is 1:1, but tolerate PostgREST returning it as an array. */
+export function secretOf(row) {
+  const s = row?.campaign_secrets;
+  return (Array.isArray(s) ? s[0] : s)?.secret_code ?? null;
+}
+
 export async function getActiveGiveawayCampaign({ campaignId, slug }) {
-  let query = supabase.from('campaigns').select('*').eq('campaign_kind', 'giveaway');
+  // The secret lives in campaign_secrets (admin/service-role only), not on the public campaigns row.
+  let query = supabase.from('campaigns').select('*, campaign_secrets(secret_code)').eq('campaign_kind', 'giveaway');
   query = campaignId ? query.eq('id', campaignId) : query.eq('slug', slug);
 
   const { data: campaign, error } = await query.single();
   if (error || !campaign) return { campaign: null, reason: 'not_found' };
+  campaign.secret_code = secretOf(campaign);
+  delete campaign.campaign_secrets;
 
   if (campaign.status !== 'active') return { campaign, reason: 'not_active' };
 

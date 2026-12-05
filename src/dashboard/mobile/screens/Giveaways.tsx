@@ -233,7 +233,7 @@ export default function MobileGiveaways() {
     const { data, error } = await supabase
       .from('campaigns')
       .select(
-        'id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, secret_code, entry_limit, early_bird_limit, early_bird_voucher_id, grand_prize_voucher_id, grand_prize_description, grand_prize_product_url, consolation_voucher_id, hero_config, created_at'
+        'id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, entry_limit, early_bird_limit, early_bird_voucher_id, grand_prize_voucher_id, grand_prize_description, grand_prize_product_url, consolation_voucher_id, hero_config, created_at, campaign_secrets(secret_code)'
       )
       .eq('campaign_kind', 'giveaway')
       .order('created_at', { ascending: false });
@@ -244,7 +244,11 @@ export default function MobileGiveaways() {
       return;
     }
 
-    const rows = (data || []) as GiveawayCampaignRow[];
+    // secret_code lives in campaign_secrets (admin-only), embedded 1:1.
+    const rows = (data || []).map(({ campaign_secrets, ...row }: any) => ({
+      ...row,
+      secret_code: (Array.isArray(campaign_secrets) ? campaign_secrets[0] : campaign_secrets)?.secret_code ?? null,
+    })) as GiveawayCampaignRow[];
     setCampaigns(rows);
 
     if (rows.length > 0) {

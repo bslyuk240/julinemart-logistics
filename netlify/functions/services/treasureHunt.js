@@ -59,3 +59,40 @@ export function json(statusCode, headers, body) {
 export function errorResponse(headers, err) {
   return json(err.statusCode, headers, { success: false, error: err.code, message: err.message });
 }
+
+// ── App-exclusive participation ──────────────────────────────────────────
+// The client reports where it runs (PWA platform.ts getAppEnvironment). That
+// is a best-effort signal, not proof of installation: display mode and user
+// agents can be faked. The policy itself is always read from the database.
+const KNOWN_ENVS = new Set([
+  'android_native', 'ios_native', 'android_pwa', 'ios_pwa', 'desktop_pwa',
+  'android_browser', 'ios_browser', 'desktop_browser', 'in_app_browser',
+]);
+
+export function normalizeAppEnv(value) {
+  return typeof value === 'string' && KNOWN_ENVS.has(value) ? value : 'unknown';
+}
+
+/** Pure policy check: null when allowed, else the error to return. */
+export function appEnvironmentError(policy, env) {
+  if (!policy || policy.app_participation_mode !== 'require' || policy.treasure_hunt_finalized_at) return null;
+  if ((policy.allowed_app_environments || []).includes(env)) return null;
+  return {
+    statusCode: 403,
+    code: 'app_environment_required',
+    message: 'This treasure hunt is played in the JulineMart app. Open it in the app to continue.',
+  };
+}
+
+export async function checkAppEnvironment(client, campaignId, env) {
+  const { data, error } = await client
+    .from('campaigns')
+    .select('app_participation_mode, allowed_app_environments, treasure_hunt_finalized_at')
+    .eq('id', campaignId)
+    .maybeSingle();
+  if (error) {
+    console.error('[treasure-hunt] policy lookup', error.message);
+    return { statusCode: 500, code: 'server_error', message: 'Something went wrong. Please try again.' };
+  }
+  return appEnvironmentError(data, env); // missing campaign: the RPC reports campaign_not_found
+}

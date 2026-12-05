@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Map as MapIcon, Plus, Edit, Loader2, Users, X, ArrowUp, ArrowDown, Trash2, Search,
   Lock, CheckCircle, AlertTriangle, Trophy, RefreshCw, Rocket, Sparkles,
+  Smartphone,
 } from 'lucide-react';
 import { supabase, useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
@@ -33,7 +34,21 @@ interface HuntRow {
   treasure_hunt_result: { winner_display_name?: string | null; reward_status?: string } | null;
   hero_config: Record<string, unknown> | null;
   created_at: string;
+  app_participation_mode: AppMode;
+  allowed_app_environments: string[];
+  reference_code: string | null;
 }
+
+type AppMode = 'off' | 'recommend' | 'require';
+
+// Values match campaigns.allowed_app_environments and the PWA's getAppEnvironment().
+const APP_ENVS: { id: string; label: string }[] = [
+  { id: 'android_native', label: 'Android app (Google Play)' },
+  { id: 'android_pwa', label: 'Android installed web app' },
+  { id: 'ios_pwa', label: 'iPhone / iPad installed web app' },
+  { id: 'desktop_pwa', label: 'Desktop installed web app' },
+];
+const DEFAULT_APP_ENVS = ['android_native', 'android_pwa', 'ios_pwa'];
 
 interface TreasureDraft {
   productId: string;
@@ -80,6 +95,7 @@ interface ParticipantRow {
   id: string;
   customer_id: string;
   source: string | null;
+  app_environment: string | null;
   marketing_opt_in: boolean;
   started_at: string;
   completed_at: string | null;
@@ -114,6 +130,8 @@ interface FormState {
   grand_prize_voucher_id: string;
   grand_prize_description: string;
   prize_valid_days: number;
+  app_mode: AppMode;
+  app_envs: string[];
   contact_name: string;
   contact_phone: string;
   contact_email: string;
@@ -124,6 +142,7 @@ const emptyForm: FormState = {
   internal_name: '', public_title: '', slug: '', community_name: '', description: '',
   hero_headline: '', hero_subtitle: '', hero_image: '', start_date: '', end_date: '',
   grand_prize_voucher_id: '', grand_prize_description: '', prize_valid_days: 30,
+  app_mode: 'off', app_envs: DEFAULT_APP_ENVS,
   contact_name: '', contact_phone: '', contact_email: '', notes: '',
 };
 
@@ -213,7 +232,7 @@ export function TreasureHuntsPage() {
     setLoading(true);
     const { data, error } = await supabase
       .from('campaigns')
-      .select('id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, community_name, grand_prize_voucher_id, grand_prize_description, treasure_hunt_prize_valid_days, treasure_hunt_finalized_at, treasure_hunt_result, hero_config, created_at')
+      .select('id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, community_name, grand_prize_voucher_id, grand_prize_description, treasure_hunt_prize_valid_days, treasure_hunt_finalized_at, treasure_hunt_result, hero_config, created_at, app_participation_mode, allowed_app_environments, reference_code')
       .eq('campaign_kind', 'treasure_hunt')
       .order('created_at', { ascending: false });
     if (error) {
@@ -297,6 +316,8 @@ export function TreasureHuntsPage() {
       grand_prize_voucher_id: h.grand_prize_voucher_id || '',
       grand_prize_description: h.grand_prize_description || '',
       prize_valid_days: h.treasure_hunt_prize_valid_days ?? 30,
+      app_mode: h.app_participation_mode || 'off',
+      app_envs: h.allowed_app_environments?.length ? h.allowed_app_environments : DEFAULT_APP_ENVS,
       contact_name: priv?.community_contact_name || '',
       contact_phone: priv?.community_contact_phone || '',
       contact_email: priv?.community_contact_email || '',
@@ -422,6 +443,10 @@ export function TreasureHuntsPage() {
       notification.error('Missing fields', 'Internal name, public title and slug are required.');
       return null;
     }
+    if (form.app_mode === 'require' && form.app_envs.length === 0) {
+      notification.error('Pick an app environment', 'Choose at least one place players can play from, or turn the app requirement off.');
+      return null;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -435,6 +460,8 @@ export function TreasureHuntsPage() {
         grand_prize_voucher_id: form.grand_prize_voucher_id || null,
         grand_prize_description: form.grand_prize_description.trim() || null,
         treasure_hunt_prize_valid_days: Math.max(1, Number(form.prize_valid_days) || 30),
+        app_participation_mode: form.app_mode,
+        allowed_app_environments: form.app_envs,
         hero_config: {
           ...originalHero,
           headline: form.hero_headline.trim() || form.public_title.trim(),
@@ -755,6 +782,59 @@ export function TreasureHuntsPage() {
 
               <section className="space-y-3">
                 <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                  <Smartphone className="w-4 h-4" /> Participation environment
+                  {locked && <span className="flex items-center gap-1 text-xs font-normal text-amber-700"><Lock className="w-3.5 h-3.5" /> Published: the requirement can only be turned off</span>}
+                </h3>
+                <div className="space-y-2 text-sm">
+                  {([
+                    ['off', 'Anyone can play, in the browser or the app', 'How hunts work today.'],
+                    ['recommend', 'Recommend the app', 'Browser visitors see the install guide, but can still play in the browser.'],
+                    ['require', 'Require the installed JulineMart app', 'Browser visitors can read the page and see results, but must open the hunt in the app to play.'],
+                  ] as [AppMode, string, string][]).map(([mode, label, help]) => (
+                    <label key={mode} className={`flex items-start gap-2 ${locked && mode === 'require' && editing?.app_participation_mode !== 'require' ? 'opacity-50' : ''}`}>
+                      <input
+                        type="radio"
+                        name="app_mode"
+                        className="mt-1"
+                        checked={form.app_mode === mode}
+                        disabled={locked && mode === 'require' && editing?.app_participation_mode !== 'require'}
+                        onChange={() => set({ app_mode: mode })}
+                      />
+                      <span><span className="font-medium text-gray-900">{label}</span><span className="block text-xs text-gray-500">{help}</span></span>
+                    </label>
+                  ))}
+                </div>
+                {form.app_mode !== 'off' && (
+                  <div className="rounded-lg border border-gray-200 p-3 space-y-2">
+                    <div className="text-xs font-medium text-gray-700">Counts as "in the app"</div>
+                    {APP_ENVS.map((env) => (
+                      <label key={env.id} className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={form.app_envs.includes(env.id)}
+                          disabled={locked}
+                          onChange={(e) => set({ app_envs: e.target.checked ? [...form.app_envs, env.id] : form.app_envs.filter((x) => x !== env.id) })}
+                        />
+                        {env.label}
+                      </label>
+                    ))}
+                    {form.app_mode === 'require' && (
+                      <p className="text-xs text-amber-700">
+                        Check Google Play's policy on install incentives before requiring the app for a prize. "Recommend" is the safe choice if unsure.
+                        The app check is best-effort: it stops normal browser play, not a determined cheater.
+                      </p>
+                    )}
+                  </div>
+                )}
+                {editing?.reference_code && (
+                  <p className="text-xs text-gray-600">
+                    Hunt code: <span className="font-mono font-semibold">{editing.reference_code}</span>. Players type it into "Find your treasure hunt" in the app.
+                  </p>
+                )}
+              </section>
+
+              <section className="space-y-3">
+                <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
                   Treasures ({treasures.length})
                   {locked && <span className="flex items-center gap-1 text-xs font-normal text-amber-700"><Lock className="w-3.5 h-3.5" /> Locked: the hunt is published</span>}
                 </h3>
@@ -933,17 +1013,23 @@ function MonitorPanel({ hunt, clues, onClose, onChanged }: { hunt: HuntRow; clue
   const [voucher, setVoucher] = useState<{ code: string; current_uses: number | null; valid_until: string | null } | null>(null);
   const [orders, setOrders] = useState<{ count: number; revenue: number; discount: number }>({ count: 0, revenue: 0, discount: 0 });
   const [visits, setVisits] = useState(0);
+  const [funnel, setFunnel] = useState<Record<string, number>>({});
 
   async function load() {
     setLoading(true);
-    const [{ data: ps, error }, { data: os }, { count: visitCount }] = await Promise.all([
+    const [{ data: ps, error }, { data: os }, { count: visitCount }, { data: evs }] = await Promise.all([
       supabase.from('treasure_hunt_participants')
-        .select('id, customer_id, source, marketing_opt_in, started_at, completed_at, correct_count, status, winner_status, disqualified_reason, prize_voucher_id, notification_status, notification_error, customers(email, first_name, last_name, phone, created_at)')
+        .select('id, customer_id, source, app_environment, marketing_opt_in, started_at, completed_at, correct_count, status, winner_status, disqualified_reason, prize_voucher_id, notification_status, notification_error, customers(email, first_name, last_name, phone, created_at)')
         .eq('campaign_id', hunt.id)
         .order('completed_at', { ascending: true, nullsFirst: false }),
       supabase.from('orders').select('total_amount, discount_amount').eq('campaign_id', hunt.id).eq('payment_status', 'paid'),
       supabase.from('campaign_analytics_events').select('id', { count: 'exact', head: true }).eq('campaign_id', hunt.id).eq('event_type', 'page_visit'),
+      // Gateway funnel, logged by the PWA into pwa_install_events (one row per visitor per event per session).
+      supabase.from('pwa_install_events').select('event_name, anonymous_id').eq('metadata->>campaign_id', hunt.id).like('event_name', 'hunt_%').limit(10000),
     ]);
+    const seen: Record<string, Set<string>> = {};
+    for (const e of evs || []) (seen[e.event_name] ||= new Set()).add(e.anonymous_id || '');
+    setFunnel(Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, v.size])));
     if (error) notification.error('Failed to load participants', error.message);
     const rows = (ps || []) as unknown as ParticipantRow[];
     setParticipants(rows);
@@ -1004,6 +1090,24 @@ function MonitorPanel({ hunt, clues, onClose, onChanged }: { hunt: HuntRow; clue
     ['Discounts given', naira(orders.discount)],
     ['Cost per joined player', active.length ? naira(orders.discount / active.length) : '—'],
   ];
+  if (hunt.app_participation_mode !== 'off') {
+    const byEnv = (env: string) => active.filter((p) => p.app_environment === env).length;
+    const gateway = funnel.hunt_gateway_shown || 0;
+    tiles.push(
+      ['App guide views', gateway],
+      ['Google Play clicks (intent)', funnel.hunt_play_store_click || 0],
+      ['Web app installs confirmed', funnel.hunt_pwa_install_accepted || 0],
+      ['iPhone guide views', funnel.hunt_ios_guide_shown || 0],
+      ['Hunt code copies', funnel.hunt_code_copied || 0],
+      ['Found by hunt code', funnel.hunt_code_recovered || 0],
+      ['Opened in app (unique)', funnel.hunt_opened_in_app || 0],
+      ['Joined: Android app', byEnv('android_native')],
+      ['Joined: Android web app', byEnv('android_pwa')],
+      ['Joined: iPhone web app', byEnv('ios_pwa')],
+      ['Joined: browser / other', active.length - byEnv('android_native') - byEnv('android_pwa') - byEnv('ios_pwa')],
+      ['Joined per guide view', gateway ? `${Math.round((active.length / gateway) * 100)}%` : '—'],
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
@@ -1011,7 +1115,7 @@ function MonitorPanel({ hunt, clues, onClose, onChanged }: { hunt: HuntRow; clue
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 sticky top-0 bg-white z-10">
           <div>
             <h2 className="text-lg font-semibold">{hunt.public_title}</h2>
-            <p className="text-xs text-gray-500">{hunt.community_name || 'No community'} · {clues} clue(s) · ends {fmt(hunt.end_date)}</p>
+            <p className="text-xs text-gray-500">{hunt.community_name || 'No community'} · {clues} clue(s) · ends {fmt(hunt.end_date)}{hunt.reference_code ? ` · code ${hunt.reference_code}` : ''}</p>
           </div>
           <div className="flex items-center gap-2">
             <button onClick={load} aria-label="Refresh" className="p-2 rounded-lg hover:bg-gray-100"><RefreshCw className="w-4 h-4" /></button>

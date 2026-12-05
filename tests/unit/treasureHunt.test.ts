@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const rpc = vi.fn();
 const auth = vi.fn();
+// Campaign row the participation-policy lookup sees; participant update is a no-op.
+let policyRow: Record<string, unknown> | null = { app_participation_mode: 'off', allowed_app_environments: [], treasure_hunt_finalized_at: null };
+const chain = (): any => new Proxy({}, {
+  get: (_t, k) => (k === 'maybeSingle' ? async () => ({ data: policyRow, error: null }) : k === 'then' ? (r: (v: unknown) => void) => r({ error: null }) : () => chain()),
+});
 
 vi.mock('../../netlify/functions/helpers/giveawayHelpers.js', () => ({
-  supabase: { rpc: (...args: unknown[]) => rpc(...args) },
+  supabase: { rpc: (...args: unknown[]) => rpc(...args), from: () => chain() },
   isConfigured: true,
   buildCorsHeaders: () => ({ 'Content-Type': 'application/json' }),
 }));
@@ -15,7 +20,7 @@ vi.mock('../../netlify/functions/services/rate-limit.js', () => ({
   checkRateLimit: async () => ({ limited: false }),
 }));
 
-const { mapRpcError } = await import('../../netlify/functions/services/treasureHunt.js');
+const { mapRpcError, appEnvironmentError, normalizeAppEnv } = await import('../../netlify/functions/services/treasureHunt.js');
 const submit = await import('../../netlify/functions/treasure-hunt-submit-answer.js');
 const join = await import('../../netlify/functions/treasure-hunt-join.js');
 const publicStatus = await import('../../netlify/functions/treasure-hunt-public-status.js');
@@ -30,6 +35,7 @@ const post = (body: unknown) => ({ httpMethod: 'POST', headers: { authorization:
 beforeEach(() => {
   rpc.mockReset();
   auth.mockReset();
+  policyRow = { app_participation_mode: 'off', allowed_app_environments: [], treasure_hunt_finalized_at: null };
   auth.mockResolvedValue({ user: { email_confirmed_at: '2026-01-01' }, userId: TOKEN_USER, email: 'a@b.c' });
 });
 
@@ -93,5 +99,40 @@ describe('mapRpcError', () => {
   it('hides unknown DB errors behind a generic 500', () => {
     expect(mapRpcError({ message: 'relation "x" does not exist' })).toMatchObject({ statusCode: 500, code: 'server_error' });
     expect(mapRpcError({ message: 'P0001: campaign_not_open' })).toMatchObject({ statusCode: 409, code: 'campaign_not_open' });
+  });
+});
+
+describe('app-exclusive participation', () => {
+  const require = { app_participation_mode: 'require', allowed_app_environments: ['android_native', 'ios_pwa'], treasure_hunt_finalized_at: null };
+
+  it('only blocks require-mode hunts from environments outside the list', () => {
+    expect(appEnvironmentError(require, 'android_native')).toBeNull();
+    expect(appEnvironmentError(require, 'android_browser')).toMatchObject({ statusCode: 403, code: 'app_environment_required' });
+    expect(appEnvironmentError({ ...require, app_participation_mode: 'recommend' }, 'android_browser')).toBeNull();
+    expect(appEnvironmentError({ ...require, treasure_hunt_finalized_at: '2026-12-25' }, 'desktop_browser')).toBeNull();
+    expect(appEnvironmentError(null, 'desktop_browser')).toBeNull();
+  });
+
+  it('treats unknown or forged environment names as unknown', () => {
+    expect(normalizeAppEnv('ios_pwa')).toBe('ios_pwa');
+    expect(normalizeAppEnv('android_native; drop')).toBe('unknown');
+    expect(normalizeAppEnv(undefined)).toBe('unknown');
+    expect(appEnvironmentError(require, normalizeAppEnv({}))).not.toBeNull();
+  });
+
+  it('enforces the stored policy in join, progress and submit before the game RPCs', async () => {
+    policyRow = require;
+    const progress = await import('../../netlify/functions/treasure-hunt-progress.js');
+    for (const res of [
+      await join.handler(post({ campaign_id: CAMPAIGN, app_env: 'android_browser' })),
+      await progress.handler(post({ campaign_id: CAMPAIGN, app_env: 'desktop_browser' })),
+      await submit.handler(post({ campaign_id: CAMPAIGN, product_id: PRODUCT, position: 1 })),
+    ]) {
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error).toBe('app_environment_required');
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    rpc.mockResolvedValue({ data: {}, error: null });
+    expect((await join.handler(post({ campaign_id: CAMPAIGN, app_env: 'ios_pwa' }))).statusCode).toBe(200);
   });
 });

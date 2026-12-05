@@ -304,6 +304,10 @@
   timeout = 30
   schedule = "0 3 * * *"
 
+[functions."treasure-hunt-finalize-scheduled"]
+  timeout = 60
+  schedule = "*/5 * * * *"
+
 [functions."public-api"]
   timeout = 15
 

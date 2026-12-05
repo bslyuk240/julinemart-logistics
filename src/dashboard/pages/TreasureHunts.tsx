@@ -1,0 +1,915 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Map as MapIcon, Plus, Edit, Loader2, Users, X, ArrowUp, ArrowDown, Trash2, Search,
+  Lock, CheckCircle, AlertTriangle, Trophy, RefreshCw, Rocket,
+} from 'lucide-react';
+import { supabase, useAuth } from '../contexts/AuthContext';
+import { useNotification } from '../contexts/NotificationContext';
+import { logActivity } from '../lib/logActivity';
+import { checkHuntReadiness, type ReadinessProduct, type ReadinessResult } from '../lib/treasureHuntReadiness';
+
+// Community Treasure Hunt admin (Campaign Engine kind #3). Same conventions as
+// Giveaways.tsx: writes straight to Supabase from the browser, gated by RLS.
+// Game rules (order, one answer per clue, winner lock, closure, voucher)
+// live in the th_* database functions; this page only configures and watches.
+// Plan: docs/treasure-hunt-implementation-plan.md.
+
+type CampaignStatus = 'draft' | 'scheduled' | 'active' | 'paused' | 'expired' | 'archived';
+
+interface HuntRow {
+  id: string;
+  slug: string;
+  internal_name: string;
+  public_title: string;
+  campaign_objective: string | null;
+  status: CampaignStatus;
+  start_date: string | null;
+  end_date: string | null;
+  community_name: string | null;
+  grand_prize_voucher_id: string | null;
+  grand_prize_description: string | null;
+  treasure_hunt_prize_valid_days: number;
+  treasure_hunt_finalized_at: string | null;
+  treasure_hunt_result: { winner_display_name?: string | null; reward_status?: string } | null;
+  hero_config: Record<string, unknown> | null;
+  created_at: string;
+}
+
+interface TreasureDraft {
+  productId: string;
+  productName: string;
+  clueText: string;
+  categoryHint: string;
+  instructions: string;
+}
+
+interface VoucherOption {
+  id: string;
+  code: string;
+  campaign_name: string;
+  status: string | null;
+  valid_until: string | null;
+  product_ids: string[] | null;
+}
+
+interface ParticipantRow {
+  id: string;
+  customer_id: string;
+  source: string | null;
+  marketing_opt_in: boolean;
+  started_at: string;
+  completed_at: string | null;
+  correct_count: number | null;
+  status: 'in_progress' | 'completed' | 'disqualified';
+  winner_status: 'none' | 'provisional' | 'confirmed';
+  disqualified_reason: string | null;
+  prize_voucher_id: string | null;
+  notification_status: string;
+  notification_error: string | null;
+  customers: { email: string; first_name: string | null; last_name: string | null; phone: string | null; created_at: string } | null;
+}
+
+interface Stats {
+  clues: number;
+  participants: number;
+  completed: number;
+  allCorrect: number;
+}
+
+interface FormState {
+  internal_name: string;
+  public_title: string;
+  slug: string;
+  community_name: string;
+  description: string;
+  hero_headline: string;
+  hero_subtitle: string;
+  hero_image: string;
+  start_date: string;
+  end_date: string;
+  grand_prize_voucher_id: string;
+  grand_prize_description: string;
+  prize_valid_days: number;
+  contact_name: string;
+  contact_phone: string;
+  contact_email: string;
+  notes: string;
+}
+
+const emptyForm: FormState = {
+  internal_name: '', public_title: '', slug: '', community_name: '', description: '',
+  hero_headline: '', hero_subtitle: '', hero_image: '', start_date: '', end_date: '',
+  grand_prize_voucher_id: '', grand_prize_description: '', prize_valid_days: 30,
+  contact_name: '', contact_phone: '', contact_email: '', notes: '',
+};
+
+const statusStyles: Record<CampaignStatus, string> = {
+  draft: 'bg-gray-100 text-gray-700',
+  scheduled: 'bg-blue-100 text-blue-800',
+  active: 'bg-green-100 text-green-800',
+  paused: 'bg-yellow-100 text-yellow-800',
+  expired: 'bg-red-100 text-red-800',
+  archived: 'bg-gray-100 text-gray-500',
+};
+
+const inputCls = 'w-full mt-1 px-3 py-2 border border-gray-300 rounded-lg text-sm disabled:bg-gray-50 disabled:text-gray-500';
+const labelCls = 'text-xs font-medium text-gray-600';
+
+function slugify(input: string): string {
+  return input.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+// Same UTC → datetime-local conversion as Giveaways.tsx (see the note there).
+function toDatetimeLocalValue(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function fmt(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+}
+
+/** Clues lock once the hunt is published or has started (mirrors the DB trigger th_lock_treasures). */
+function isLocked(h: Pick<HuntRow, 'status' | 'start_date'> | null): boolean {
+  if (!h) return false;
+  return !['draft', 'scheduled'].includes(h.status) || (!!h.start_date && new Date(h.start_date) <= new Date());
+}
+
+function fullName(c: ParticipantRow['customers']): string {
+  return [c?.first_name, c?.last_name].filter(Boolean).join(' ') || '—';
+}
+
+export function TreasureHuntsPage() {
+  const { user } = useAuth();
+  const notification = useNotification();
+
+  const [hunts, setHunts] = useState<HuntRow[]>([]);
+  const [stats, setStats] = useState<Record<string, Stats>>({});
+  const [vouchers, setVouchers] = useState<VoucherOption[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<HuntRow | null>(null);
+  const [form, setForm] = useState<FormState>(emptyForm);
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [treasures, setTreasures] = useState<TreasureDraft[]>([]);
+  const [originalHero, setOriginalHero] = useState<Record<string, unknown>>({});
+  const [saving, setSaving] = useState(false);
+  const [readiness, setReadiness] = useState<ReadinessResult | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [searchResults, setSearchResults] = useState<{ id: string; name: string; sku: string | null }[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  const [monitorHunt, setMonitorHunt] = useState<HuntRow | null>(null);
+
+  const locked = isLocked(editing);
+  const set = (patch: Partial<FormState>) => setForm((prev) => ({ ...prev, ...patch }));
+
+  useEffect(() => {
+    loadHunts();
+    supabase
+      .from('campaign_vouchers')
+      .select('id, code, campaign_name, status, valid_until, product_ids')
+      .eq('status', 'active')
+      .is('owner_customer_id', null) // templates only, not minted winner vouchers
+      .order('created_at', { ascending: false })
+      .then(({ data }) => setVouchers((data || []) as VoucherOption[]));
+  }, []);
+
+  async function loadHunts() {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from('campaigns')
+      .select('id, slug, internal_name, public_title, campaign_objective, status, start_date, end_date, community_name, grand_prize_voucher_id, grand_prize_description, treasure_hunt_prize_valid_days, treasure_hunt_finalized_at, treasure_hunt_result, hero_config, created_at')
+      .eq('campaign_kind', 'treasure_hunt')
+      .order('created_at', { ascending: false });
+    if (error) {
+      notification.error('Failed to load treasure hunts', error.message);
+      setLoading(false);
+      return;
+    }
+    const rows = (data || []) as HuntRow[];
+    setHunts(rows);
+
+    if (rows.length) {
+      const ids = rows.map((r) => r.id);
+      const [{ data: t }, { data: p }] = await Promise.all([
+        supabase.from('campaign_treasures').select('campaign_id').in('campaign_id', ids),
+        supabase.from('treasure_hunt_participants').select('campaign_id, status, correct_count').in('campaign_id', ids),
+      ]);
+      const next: Record<string, Stats> = {};
+      for (const id of ids) {
+        const clues = (t || []).filter((r) => r.campaign_id === id).length;
+        const ps = (p || []).filter((r) => r.campaign_id === id && r.status !== 'disqualified');
+        next[id] = {
+          clues,
+          participants: ps.length,
+          completed: ps.filter((r) => r.status === 'completed').length,
+          allCorrect: ps.filter((r) => r.status === 'completed' && r.correct_count === clues).length,
+        };
+      }
+      setStats(next);
+    }
+    setLoading(false);
+  }
+
+  function openCreate() {
+    setEditing(null);
+    setForm(emptyForm);
+    setTreasures([]);
+    setOriginalHero({});
+    setSlugTouched(false);
+    setReadiness(null);
+    setSearch('');
+    setSearchResults([]);
+    setFormOpen(true);
+  }
+
+  async function openEdit(h: HuntRow) {
+    setEditing(h);
+    setSlugTouched(true);
+    setReadiness(null);
+    setSearch('');
+    setSearchResults([]);
+    const hero = (h.hero_config || {}) as Record<string, string | undefined>;
+    setOriginalHero(h.hero_config || {});
+    const [{ data: t }, { data: priv }] = await Promise.all([
+      supabase.from('campaign_treasures')
+        .select('product_id, clue_text, category_hint, instructions, sequence_position, products(name)')
+        .eq('campaign_id', h.id).order('sequence_position'),
+      supabase.from('campaign_private_details').select('*').eq('campaign_id', h.id).maybeSingle(),
+    ]);
+    setTreasures((t || []).map((r: any) => ({
+      productId: r.product_id,
+      productName: r.products?.name || r.product_id,
+      clueText: r.clue_text,
+      categoryHint: r.category_hint || '',
+      instructions: r.instructions || '',
+    })));
+    setForm({
+      internal_name: h.internal_name,
+      public_title: h.public_title,
+      slug: h.slug,
+      community_name: h.community_name || '',
+      description: h.campaign_objective || '',
+      hero_headline: hero.headline || '',
+      hero_subtitle: hero.subtitle || '',
+      hero_image: hero.heroImageDesktop || hero.heroImageMobile || '',
+      start_date: toDatetimeLocalValue(h.start_date),
+      end_date: toDatetimeLocalValue(h.end_date),
+      grand_prize_voucher_id: h.grand_prize_voucher_id || '',
+      grand_prize_description: h.grand_prize_description || '',
+      prize_valid_days: h.treasure_hunt_prize_valid_days ?? 30,
+      contact_name: priv?.community_contact_name || '',
+      contact_phone: priv?.community_contact_phone || '',
+      contact_email: priv?.community_contact_email || '',
+      notes: priv?.notes || '',
+    });
+    setFormOpen(true);
+  }
+
+  async function runSearch() {
+    const q = search.trim();
+    if (q.length < 2) return;
+    setSearching(true);
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, name, sku')
+      .eq('status', 'published')
+      .or(`name.ilike.%${q.replace(/[%,()]/g, ' ')}%,sku.ilike.%${q.replace(/[%,()]/g, ' ')}%`)
+      .order('name')
+      .limit(12);
+    setSearching(false);
+    if (error) notification.error('Product search failed', error.message);
+    else setSearchResults(data || []);
+  }
+
+  function addTreasure(p: { id: string; name: string }) {
+    if (treasures.some((t) => t.productId === p.id)) {
+      notification.error('Already used', `"${p.name}" is already a treasure in this hunt.`);
+      return;
+    }
+    setTreasures((prev) => [...prev, { productId: p.id, productName: p.name, clueText: '', categoryHint: '', instructions: '' }]);
+    setSearchResults([]);
+    setSearch('');
+  }
+
+  function moveTreasure(i: number, dir: -1 | 1) {
+    setTreasures((prev) => {
+      const next = [...prev];
+      const j = i + dir;
+      if (j < 0 || j >= next.length) return prev;
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  }
+
+  function updateTreasure(i: number, patch: Partial<TreasureDraft>) {
+    setTreasures((prev) => prev.map((t, k) => (k === i ? { ...t, ...patch } : t)));
+  }
+
+  /** Saves settings (+ clues while unlocked). Returns the campaign id. */
+  async function save(): Promise<string | null> {
+    if (!form.internal_name.trim() || !form.public_title.trim() || !form.slug.trim()) {
+      notification.error('Missing fields', 'Internal name, public title and slug are required.');
+      return null;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        internal_name: form.internal_name.trim(),
+        public_title: form.public_title.trim(),
+        slug: form.slug.trim(),
+        campaign_objective: form.description.trim() || null,
+        community_name: form.community_name.trim() || null,
+        start_date: form.start_date ? new Date(form.start_date).toISOString() : null,
+        end_date: form.end_date ? new Date(form.end_date).toISOString() : null,
+        grand_prize_voucher_id: form.grand_prize_voucher_id || null,
+        grand_prize_description: form.grand_prize_description.trim() || null,
+        treasure_hunt_prize_valid_days: Math.max(1, Number(form.prize_valid_days) || 30),
+        hero_config: {
+          ...originalHero,
+          headline: form.hero_headline.trim() || form.public_title.trim(),
+          subtitle: form.hero_subtitle.trim(),
+          ctaLabel: 'Start the Treasure Hunt',
+          heroImageDesktop: form.hero_image.trim() || undefined,
+          heroImageMobile: form.hero_image.trim() || undefined,
+        },
+      };
+
+      let id = editing?.id || null;
+      if (id) {
+        // Once live, dates and prize stay editable for admins but the clue set does not (DB-enforced).
+        const { error } = await supabase.from('campaigns').update(payload).eq('id', id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase
+          .from('campaigns')
+          .insert({ ...payload, status: 'draft', campaign_kind: 'treasure_hunt', target_type: 'general', product_selection_rules: {}, review_rules: {} })
+          .select('id')
+          .single();
+        if (error) throw error;
+        id = data.id;
+        const { error: secErr } = await supabase.from('campaign_sections').insert([
+          { campaign_id: id, section_type: 'hero', order_index: 0, is_visible: true, config: {} },
+          { campaign_id: id, section_type: 'treasure_hunt', order_index: 1, is_visible: true, config: {} },
+          { campaign_id: id, section_type: 'cta_footer', order_index: 2, is_visible: true, config: {} },
+        ]);
+        if (secErr) throw secErr;
+      }
+
+      const { error: privErr } = await supabase.from('campaign_private_details').upsert({
+        campaign_id: id,
+        community_contact_name: form.contact_name.trim() || null,
+        community_contact_phone: form.contact_phone.trim() || null,
+        community_contact_email: form.contact_email.trim() || null,
+        notes: form.notes.trim() || null,
+        updated_at: new Date().toISOString(),
+      });
+      if (privErr) throw privErr;
+
+      if (!isLocked(editing)) {
+        // Replace the whole clue set: positions 1..n in the order shown. Safe only
+        // before launch (no submissions yet), which is exactly when it's allowed.
+        const { error: delErr } = await supabase.from('campaign_treasures').delete().eq('campaign_id', id);
+        if (delErr) throw delErr;
+        if (treasures.length) {
+          const { error: insErr } = await supabase.from('campaign_treasures').insert(
+            treasures.map((t, i) => ({
+              campaign_id: id,
+              product_id: t.productId,
+              clue_text: t.clueText.trim(),
+              category_hint: t.categoryHint.trim() || null,
+              instructions: t.instructions.trim() || null,
+              sequence_position: i + 1,
+            }))
+          );
+          if (insErr) throw insErr;
+        }
+      }
+
+      await logActivity({
+        action: editing ? 'TREASURE_HUNT_UPDATE' : 'TREASURE_HUNT_CREATE',
+        resource_type: 'campaign',
+        resource_id: id!,
+        details: { slug: payload.slug, clues: treasures.length, by: user?.email },
+      });
+      notification.success(editing ? 'Treasure hunt saved' : 'Treasure hunt created', payload.public_title);
+      return id;
+    } catch (err: any) {
+      notification.error('Failed to save treasure hunt', err?.message || 'Unknown error');
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSave() {
+    const id = await save();
+    if (!id) return;
+    setFormOpen(false);
+    await loadHunts();
+  }
+
+  async function computeReadiness(): Promise<ReadinessResult> {
+    const ids = treasures.map((t) => t.productId);
+    const voucher = vouchers.find((v) => v.id === form.grand_prize_voucher_id) || null;
+    const prizeIds = voucher?.product_ids || [];
+    const cols = 'id, name, status, manage_stock, stock_quantity, stock_status';
+    const [{ data: tp }, { data: pp }] = await Promise.all([
+      ids.length ? supabase.from('products').select(cols).in('id', ids) : Promise.resolve({ data: [] as ReadinessProduct[] }),
+      prizeIds.length ? supabase.from('products').select(cols).in('id', prizeIds) : Promise.resolve({ data: [] as ReadinessProduct[] }),
+    ]);
+    return checkHuntReadiness({
+      startDate: form.start_date ? new Date(form.start_date).toISOString() : null,
+      endDate: form.end_date ? new Date(form.end_date).toISOString() : null,
+      treasures: treasures.map((t) => ({ productId: t.productId, clueText: t.clueText })),
+      products: new Map(((tp || []) as ReadinessProduct[]).map((p) => [p.id, p])),
+      prizeVoucher: voucher,
+      prizeProducts: (pp || []) as ReadinessProduct[],
+    });
+  }
+
+  async function handleCheck() {
+    setReadiness(await computeReadiness());
+  }
+
+  async function handlePublish() {
+    const result = await computeReadiness();
+    setReadiness(result);
+    if (result.errors.length) {
+      notification.error('Not ready to publish', `${result.errors.length} issue(s) to fix first.`);
+      return;
+    }
+    const startsLater = form.start_date && new Date(form.start_date) > new Date();
+    const ok = window.confirm(
+      `Publish "${form.public_title}"?\n\n` +
+      `The clues lock now and can't be edited afterwards.` +
+      (startsLater ? `\nThe hunt opens at ${new Date(form.start_date).toLocaleString()}.` : '\nThe hunt opens immediately.') +
+      (result.warnings.length ? `\n\nWarnings:\n- ${result.warnings.join('\n- ')}` : '')
+    );
+    if (!ok) return;
+    const id = await save();
+    if (!id) return;
+    // 'active' + future start_date = published but not yet open (same as the public campaign policy).
+    const { error } = await supabase.from('campaigns').update({ status: 'active' }).eq('id', id);
+    if (error) {
+      notification.error('Publish failed', error.message);
+      return;
+    }
+    await logActivity({ action: 'TREASURE_HUNT_PUBLISH', resource_type: 'campaign', resource_id: id, details: { slug: form.slug } });
+    notification.success('Treasure hunt published', form.public_title);
+    setFormOpen(false);
+    await loadHunts();
+  }
+
+  async function setStatus(h: HuntRow, status: CampaignStatus) {
+    const { error } = await supabase.from('campaigns').update({ status }).eq('id', h.id);
+    if (error) notification.error('Update failed', error.message);
+    else {
+      await logActivity({ action: 'TREASURE_HUNT_STATUS', resource_type: 'campaign', resource_id: h.id, details: { status } });
+      loadHunts();
+    }
+  }
+
+  const selectedVoucher = useMemo(() => vouchers.find((v) => v.id === form.grand_prize_voucher_id), [vouchers, form.grand_prize_voucher_id]);
+
+  return (
+    <div className="p-6 space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2"><MapIcon className="w-6 h-6" /> Treasure Hunts</h1>
+          <p className="text-sm text-gray-500 mt-1">Community product-discovery challenges. The first participant to find every treasure wins.</p>
+        </div>
+        <button onClick={openCreate} className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg text-sm font-medium hover:bg-purple-700">
+          <Plus className="w-4 h-4" /> New treasure hunt
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>
+      ) : hunts.length === 0 ? (
+        <div className="bg-white rounded-xl border border-gray-200 p-10 text-center text-sm text-gray-500">No treasure hunts yet.</div>
+      ) : (
+        <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase">
+              <tr>
+                <th className="px-4 py-3">Hunt</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Runs</th>
+                <th className="px-4 py-3">Clues</th>
+                <th className="px-4 py-3">Players</th>
+                <th className="px-4 py-3">Result</th>
+                <th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {hunts.map((h) => {
+                const s = stats[h.id];
+                return (
+                  <tr key={h.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-gray-900">{h.public_title}</div>
+                      <div className="text-xs text-gray-500">{h.community_name || 'No community'} · /campaigns/{h.slug}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusStyles[h.status]}`}>{h.treasure_hunt_finalized_at ? 'completed' : h.status}</span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-gray-600">{fmt(h.start_date)}<br />→ {fmt(h.end_date)}</td>
+                    <td className="px-4 py-3">{s?.clues ?? 0}</td>
+                    <td className="px-4 py-3 text-xs text-gray-600">{s?.participants ?? 0} joined · {s?.completed ?? 0} done · {s?.allCorrect ?? 0} all correct</td>
+                    <td className="px-4 py-3 text-xs">
+                      {h.treasure_hunt_finalized_at
+                        ? (h.treasure_hunt_result?.winner_display_name ? `Winner: ${h.treasure_hunt_result.winner_display_name}` : 'No winner')
+                        : '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2 justify-end">
+                        <button onClick={() => setMonitorHunt(h)} className="flex items-center gap-1 px-2 py-1 text-xs border border-gray-300 rounded-lg hover:bg-gray-50"><Users className="w-3.5 h-3.5" /> Monitor</button>
+                        <button onClick={() => openEdit(h)} className="flex items-center gap-1 px-2 py-1 text-xs border border-gray-300 rounded-lg hover:bg-gray-50"><Edit className="w-3.5 h-3.5" /> Edit</button>
+                        {!h.treasure_hunt_finalized_at && h.status === 'active' && (
+                          <button onClick={() => setStatus(h, 'paused')} className="px-2 py-1 text-xs border border-gray-300 rounded-lg hover:bg-gray-50">Pause</button>
+                        )}
+                        {!h.treasure_hunt_finalized_at && h.status === 'paused' && (
+                          <button onClick={() => setStatus(h, 'active')} className="px-2 py-1 text-xs border border-gray-300 rounded-lg hover:bg-gray-50">Resume</button>
+                        )}
+                        {(h.treasure_hunt_finalized_at || h.status === 'draft') && h.status !== 'archived' && (
+                          <button onClick={() => setStatus(h, 'archived')} className="px-2 py-1 text-xs border border-gray-300 rounded-lg hover:bg-gray-50">Archive</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {formOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl w-full max-w-4xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 sticky top-0 bg-white z-10">
+              <h2 className="text-lg font-semibold">{editing ? `Edit: ${editing.public_title}` : 'New treasure hunt'}</h2>
+              <button onClick={() => setFormOpen(false)} aria-label="Close"><X className="w-5 h-5 text-gray-500" /></button>
+            </div>
+
+            <div className="p-6 space-y-8">
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <h3 className="md:col-span-2 text-sm font-semibold text-gray-900">Campaign</h3>
+                <div>
+                  <label className={labelCls}>Public title</label>
+                  <input className={inputCls} value={form.public_title} placeholder="Christmas Alumni Treasure Hunt"
+                    onChange={(e) => set({ public_title: e.target.value, ...(slugTouched ? {} : { slug: slugify(e.target.value) }) })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Internal name</label>
+                  <input className={inputCls} value={form.internal_name} onChange={(e) => set({ internal_name: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Link (julinemart.com/campaigns/…)</label>
+                  <input className={inputCls} value={form.slug} disabled={!!editing && editing.status !== 'draft'}
+                    onChange={(e) => { setSlugTouched(true); set({ slug: slugify(e.target.value) }); }} />
+                </div>
+                <div>
+                  <label className={labelCls}>Community or organisation (shown publicly)</label>
+                  <input className={inputCls} value={form.community_name} placeholder="Class of 2010 Alumni" onChange={(e) => set({ community_name: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Starts</label>
+                  <input type="datetime-local" className={inputCls} value={form.start_date} onChange={(e) => set({ start_date: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Ends (results announced after this)</label>
+                  <input type="datetime-local" className={inputCls} value={form.end_date} onChange={(e) => set({ end_date: e.target.value })} />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Description and rules (shown on the campaign page)</label>
+                  <textarea rows={3} className={inputCls} value={form.description} onChange={(e) => set({ description: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Banner headline</label>
+                  <input className={inputCls} value={form.hero_headline} onChange={(e) => set({ hero_headline: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Banner subtitle</label>
+                  <input className={inputCls} value={form.hero_subtitle} onChange={(e) => set({ hero_subtitle: e.target.value })} />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Banner image URL</label>
+                  <input className={inputCls} value={form.hero_image} onChange={(e) => set({ hero_image: e.target.value })} />
+                </div>
+              </section>
+
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <h3 className="md:col-span-2 text-sm font-semibold text-gray-900 flex items-center gap-2"><Trophy className="w-4 h-4" /> Prize</h3>
+                <div>
+                  <label className={labelCls}>Prize voucher template</label>
+                  <select className={inputCls} value={form.grand_prize_voucher_id} onChange={(e) => set({ grand_prize_voucher_id: e.target.value })}>
+                    <option value="">— choose —</option>
+                    {vouchers.map((v) => <option key={v.id} value={v.id}>{v.code} · {v.campaign_name}</option>)}
+                  </select>
+                  <p className="text-xs text-gray-500 mt-1">
+                    The winner gets their own single-use copy, locked to their account. Create the template in Vouchers
+                    (scope it to the prize product; add free delivery there if covered).
+                    {selectedVoucher && !selectedVoucher.product_ids?.length && ' This template is not limited to a product.'}
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls}>Prize description (shown publicly)</label>
+                  <input className={inputCls} value={form.grand_prize_description} placeholder="Rechargeable standing fan" onChange={(e) => set({ grand_prize_description: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Winner voucher valid for (days)</label>
+                  <input type="number" min={1} className={inputCls} value={form.prize_valid_days} onChange={(e) => set({ prize_valid_days: Number(e.target.value) })} />
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                  Treasures ({treasures.length})
+                  {locked && <span className="flex items-center gap-1 text-xs font-normal text-amber-700"><Lock className="w-3.5 h-3.5" /> Locked: the hunt is published</span>}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  Each clue must point to exactly one product. Don't use the product's name in the clue. Recommended: 1 to 5 clues.
+                  Players answer them in this order.
+                </p>
+
+                {treasures.map((t, i) => (
+                  <div key={t.productId} className="border border-gray-200 rounded-lg p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-medium">Clue {i + 1} → <span className="text-gray-600">{t.productName}</span></div>
+                      {!locked && (
+                        <div className="flex items-center gap-1">
+                          <button onClick={() => moveTreasure(i, -1)} disabled={i === 0} aria-label="Move up" className="p-1 rounded hover:bg-gray-100 disabled:opacity-30"><ArrowUp className="w-4 h-4" /></button>
+                          <button onClick={() => moveTreasure(i, 1)} disabled={i === treasures.length - 1} aria-label="Move down" className="p-1 rounded hover:bg-gray-100 disabled:opacity-30"><ArrowDown className="w-4 h-4" /></button>
+                          <button onClick={() => setTreasures((prev) => prev.filter((_, k) => k !== i))} aria-label="Remove" className="p-1 rounded hover:bg-red-50 text-red-600"><Trash2 className="w-4 h-4" /></button>
+                        </div>
+                      )}
+                    </div>
+                    <textarea rows={2} disabled={locked} className={inputCls} placeholder="I keep you cool even when the power goes off…"
+                      value={t.clueText} onChange={(e) => updateTreasure(i, { clueText: e.target.value })} />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      <input disabled={locked} className={inputCls} placeholder="Category hint (optional)" value={t.categoryHint} onChange={(e) => updateTreasure(i, { categoryHint: e.target.value })} />
+                      <input disabled={locked} className={inputCls} placeholder="Extra instructions (optional)" value={t.instructions} onChange={(e) => updateTreasure(i, { instructions: e.target.value })} />
+                    </div>
+                  </div>
+                ))}
+
+                {!locked && (
+                  <div className="border border-dashed border-gray-300 rounded-lg p-3">
+                    <label className={labelCls}>Add treasure / clue: find the answer product</label>
+                    <div className="flex gap-2 mt-1">
+                      <input className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="Search published products by name or SKU"
+                        value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runSearch()} />
+                      <button onClick={runSearch} className="flex items-center gap-1 px-3 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">
+                        {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />} Search
+                      </button>
+                    </div>
+                    {searchResults.length > 0 && (
+                      <ul className="mt-2 divide-y divide-gray-100 border border-gray-200 rounded-lg max-h-56 overflow-y-auto">
+                        {searchResults.map((p) => (
+                          <li key={p.id}>
+                            <button onClick={() => addTreasure(p)} className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50">
+                              {p.name} {p.sku && <span className="text-xs text-gray-400">· {p.sku}</span>}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <h3 className="md:col-span-2 text-sm font-semibold text-gray-900">Community contact (staff only, never shown publicly)</h3>
+                <div>
+                  <label className={labelCls}>Contact name</label>
+                  <input className={inputCls} value={form.contact_name} onChange={(e) => set({ contact_name: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Contact phone</label>
+                  <input className={inputCls} value={form.contact_phone} onChange={(e) => set({ contact_phone: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Contact email</label>
+                  <input className={inputCls} value={form.contact_email} onChange={(e) => set({ contact_email: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelCls}>Notes</label>
+                  <input className={inputCls} value={form.notes} onChange={(e) => set({ notes: e.target.value })} />
+                </div>
+              </section>
+
+              {readiness && (
+                <section className="space-y-2">
+                  {readiness.errors.length === 0 && (
+                    <div className="flex items-center gap-2 text-sm text-green-700"><CheckCircle className="w-4 h-4" /> Ready to publish.</div>
+                  )}
+                  {readiness.errors.map((e) => (
+                    <div key={e} className="flex items-start gap-2 text-sm text-red-700"><X className="w-4 h-4 mt-0.5 shrink-0" /> {e}</div>
+                  ))}
+                  {readiness.warnings.map((w) => (
+                    <div key={w} className="flex items-start gap-2 text-sm text-amber-700"><AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" /> {w}</div>
+                  ))}
+                </section>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-gray-200 sticky bottom-0 bg-white">
+              {!locked && <button onClick={handleCheck} className="px-4 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">Check readiness</button>}
+              <button onClick={handleSave} disabled={saving} className="px-4 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50">
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+              {!locked && (
+                <button onClick={handlePublish} disabled={saving} className="flex items-center gap-1 px-4 py-2 bg-purple-600 text-white rounded-lg text-sm font-medium hover:bg-purple-700 disabled:opacity-50">
+                  <Rocket className="w-4 h-4" /> Publish
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {monitorHunt && <MonitorPanel hunt={monitorHunt} clues={stats[monitorHunt.id]?.clues ?? 0} onClose={() => setMonitorHunt(null)} onChanged={loadHunts} />}
+    </div>
+  );
+}
+
+function MonitorPanel({ hunt, clues, onClose, onChanged }: { hunt: HuntRow; clues: number; onClose: () => void; onChanged: () => void }) {
+  const notification = useNotification();
+  const [loading, setLoading] = useState(true);
+  const [participants, setParticipants] = useState<ParticipantRow[]>([]);
+  const [voucher, setVoucher] = useState<{ code: string; current_uses: number | null; valid_until: string | null } | null>(null);
+  const [orders, setOrders] = useState<{ count: number; revenue: number; discount: number }>({ count: 0, revenue: 0, discount: 0 });
+  const [visits, setVisits] = useState(0);
+
+  async function load() {
+    setLoading(true);
+    const [{ data: ps, error }, { data: os }, { count: visitCount }] = await Promise.all([
+      supabase.from('treasure_hunt_participants')
+        .select('id, customer_id, source, marketing_opt_in, started_at, completed_at, correct_count, status, winner_status, disqualified_reason, prize_voucher_id, notification_status, notification_error, customers(email, first_name, last_name, phone, created_at)')
+        .eq('campaign_id', hunt.id)
+        .order('completed_at', { ascending: true, nullsFirst: false }),
+      supabase.from('orders').select('total_amount, discount_amount').eq('campaign_id', hunt.id).eq('payment_status', 'paid'),
+      supabase.from('campaign_analytics_events').select('id', { count: 'exact', head: true }).eq('campaign_id', hunt.id).eq('event_type', 'page_visit'),
+    ]);
+    if (error) notification.error('Failed to load participants', error.message);
+    const rows = (ps || []) as unknown as ParticipantRow[];
+    setParticipants(rows);
+    setOrders({
+      count: os?.length || 0,
+      revenue: (os || []).reduce((sum, o) => sum + Number(o.total_amount || 0), 0),
+      discount: (os || []).reduce((sum, o) => sum + Number(o.discount_amount || 0), 0),
+    });
+    setVisits(visitCount || 0);
+    const winnerVoucherId = rows.find((r) => r.prize_voucher_id)?.prize_voucher_id;
+    if (winnerVoucherId) {
+      const { data: v } = await supabase.from('campaign_vouchers').select('code, current_uses, valid_until').eq('id', winnerVoucherId).maybeSingle();
+      setVoucher(v);
+    } else setVoucher(null);
+    setLoading(false);
+  }
+
+  useEffect(() => { load(); }, [hunt.id]);
+
+  async function disqualify(p: ParticipantRow) {
+    const reason = window.prompt(`Disqualify ${fullName(p.customers)}?\n\nGive the reason under the published rules (saved to the audit log):`);
+    if (reason === null) return;
+    if (!reason.trim()) {
+      notification.error('Reason required', 'A disqualification needs a reason.');
+      return;
+    }
+    const { data, error } = await supabase.rpc('th_disqualify', { p_participant_id: p.id, p_reason: reason.trim() });
+    if (error) {
+      notification.error('Disqualify failed', error.message);
+      return;
+    }
+    notification.success('Participant disqualified', data?.promoted ? 'The prize passed to the next correct finisher.' : '');
+    await load();
+    onChanged();
+  }
+
+  const active = participants.filter((p) => p.status !== 'disqualified');
+  const completed = active.filter((p) => p.status === 'completed');
+  const allCorrect = completed.filter((p) => p.correct_count === clues);
+  const winner = participants.find((p) => p.winner_status !== 'none');
+  const durations = completed.filter((p) => p.completed_at).map((p) => new Date(p.completed_at!).getTime() - new Date(p.started_at).getTime());
+  const avgMinutes = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length / 60000) : null;
+  const newCustomers = hunt.start_date ? active.filter((p) => p.customers && new Date(p.customers.created_at) >= new Date(hunt.start_date!)).length : 0;
+  const optIns = active.filter((p) => p.marketing_opt_in).length;
+  const naira = (n: number) => `₦${Math.round(n).toLocaleString()}`;
+
+  const tiles: [string, string | number][] = [
+    ['Page visits', visits],
+    ['Joined', active.length],
+    ['New customers', newCustomers],
+    ['Existing customers', active.length - newCustomers],
+    ['Completed', completed.length],
+    ['All correct', allCorrect.length],
+    ['Avg time to finish', avgMinutes === null ? '—' : `${avgMinutes} min`],
+    ['Opted in to offers', optIns],
+    ['Paid orders', orders.count],
+    ['Revenue', naira(orders.revenue)],
+    ['Discounts given', naira(orders.discount)],
+    ['Cost per joined player', active.length ? naira(orders.discount / active.length) : '—'],
+  ];
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl w-full max-w-5xl max-h-[92vh] overflow-y-auto">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 sticky top-0 bg-white z-10">
+          <div>
+            <h2 className="text-lg font-semibold">{hunt.public_title}</h2>
+            <p className="text-xs text-gray-500">{hunt.community_name || 'No community'} · {clues} clue(s) · ends {fmt(hunt.end_date)}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={load} aria-label="Refresh" className="p-2 rounded-lg hover:bg-gray-100"><RefreshCw className="w-4 h-4" /></button>
+            <button onClick={onClose} aria-label="Close"><X className="w-5 h-5 text-gray-500" /></button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>
+        ) : (
+          <div className="p-6 space-y-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {tiles.map(([label, value]) => (
+                <div key={label} className="border border-gray-200 rounded-lg p-3">
+                  <div className="text-xs text-gray-500">{label}</div>
+                  <div className="text-lg font-semibold text-gray-900">{value}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="border border-gray-200 rounded-lg p-4 text-sm space-y-1">
+              <div className="font-semibold flex items-center gap-2"><Trophy className="w-4 h-4" /> Winner</div>
+              {winner ? (
+                <>
+                  <div>{fullName(winner.customers)} · {winner.customers?.email} · {winner.customers?.phone || 'no phone'}</div>
+                  <div className="text-gray-600">
+                    {winner.winner_status === 'provisional' ? 'Provisional: confirmed automatically when the hunt ends.' : 'Confirmed.'}
+                    {' '}Finished {fmt(winner.completed_at)}.
+                  </div>
+                  {voucher && (
+                    <div className="text-gray-600">
+                      Voucher {voucher.code} · {(voucher.current_uses || 0) > 0 ? 'redeemed' : 'not yet redeemed'} · valid until {fmt(voucher.valid_until)}
+                      {' '}· email {winner.notification_status}{winner.notification_error ? ` (${winner.notification_error})` : ''}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-gray-600">{hunt.treasure_hunt_finalized_at ? 'No one found every treasure.' : 'No one has found every treasure yet.'}</div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto border border-gray-200 rounded-lg">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-left text-xs text-gray-500 uppercase">
+                  <tr>
+                    <th className="px-3 py-2">Participant</th>
+                    <th className="px-3 py-2">Contact</th>
+                    <th className="px-3 py-2">Joined</th>
+                    <th className="px-3 py-2">Progress</th>
+                    <th className="px-3 py-2">Correct</th>
+                    <th className="px-3 py-2">Finished</th>
+                    <th className="px-3 py-2">Offers</th>
+                    <th className="px-3 py-2" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {participants.map((p) => (
+                    <tr key={p.id} className={p.status === 'disqualified' ? 'opacity-50' : ''}>
+                      <td className="px-3 py-2">
+                        {fullName(p.customers)}
+                        {p.winner_status !== 'none' && <span className="ml-1 text-xs text-amber-700">({p.winner_status} winner)</span>}
+                        {p.status === 'disqualified' && <div className="text-xs text-red-600">Disqualified: {p.disqualified_reason}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-gray-600">{p.customers?.email}<br />{p.customers?.phone}</td>
+                      <td className="px-3 py-2 text-xs">{fmt(p.started_at)}{p.source && <div className="text-gray-400">via {p.source}</div>}</td>
+                      <td className="px-3 py-2 text-xs">{p.status.replace('_', ' ')}</td>
+                      <td className="px-3 py-2 text-xs">{p.correct_count === null ? '—' : `${p.correct_count}/${clues}`}</td>
+                      <td className="px-3 py-2 text-xs">{fmt(p.completed_at)}</td>
+                      <td className="px-3 py-2 text-xs">{p.marketing_opt_in ? 'Yes' : 'No'}</td>
+                      <td className="px-3 py-2 text-right">
+                        {!hunt.treasure_hunt_finalized_at && p.status !== 'disqualified' && (
+                          <button onClick={() => disqualify(p)} className="px-2 py-1 text-xs border border-red-200 text-red-700 rounded-lg hover:bg-red-50">Disqualify</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {participants.length === 0 && (
+                    <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-500">No participants yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

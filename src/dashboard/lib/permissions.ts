@@ -34,6 +34,7 @@ import {
   GitBranch,
   Shield,
   Gift,
+  Map as MapIcon,
   Sparkles,
   Lightbulb,
   Bike,
@@ -124,6 +125,7 @@ export const navigationSections: NavSection[] = [
     items: [
       { name: 'Campaigns', href: '/admin/campaigns', icon: Megaphone, roles: ['admin', 'manager', 'social_media_manager'] },
       { name: 'Giveaways', href: '/admin/giveaways', icon: Gift, roles: ['admin', 'manager'] },
+      { name: 'Treasure Hunts', href: '/admin/treasure-hunts', icon: MapIcon, roles: ['admin', 'manager'] },
       { name: 'Vendor campaigns', href: '/admin/vendor-campaign-approvals', icon: Megaphone, roles: ['admin', 'manager'] },
       { name: 'Vouchers', href: '/admin/vouchers', icon: Ticket, roles: ['admin'] },
       { name: 'Shipping Discounts', href: '/admin/discounts', icon: Percent, roles: ['admin'] },

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Map as MapIcon, Plus, Edit, Loader2, Users, X, ArrowUp, ArrowDown, Trash2, Search,
-  Lock, CheckCircle, AlertTriangle, Trophy, RefreshCw, Rocket,
+  Lock, CheckCircle, AlertTriangle, Trophy, RefreshCw, Rocket, Sparkles,
 } from 'lucide-react';
 import { supabase, useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
@@ -41,6 +41,11 @@ interface TreasureDraft {
   clueText: string;
   categoryHint: string;
   instructions: string;
+}
+
+interface ClueSuggestion {
+  clues: string[];
+  category_hint: string;
 }
 
 interface VoucherOption {
@@ -141,7 +146,7 @@ function fullName(c: ParticipantRow['customers']): string {
 }
 
 export function TreasureHuntsPage() {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const notification = useNotification();
 
   const [hunts, setHunts] = useState<HuntRow[]>([]);
@@ -163,6 +168,12 @@ export function TreasureHuntsPage() {
   const [searching, setSearching] = useState(false);
 
   const [monitorHunt, setMonitorHunt] = useState<HuntRow | null>(null);
+
+  // AI clue assistant (admin-ai-treasure-clues): suggestions keyed by product id.
+  const [aiDifficulty, setAiDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [aiNotes, setAiNotes] = useState('');
+  const [aiBusy, setAiBusy] = useState<string | null>(null); // 'all' or a product id
+  const [aiSuggestions, setAiSuggestions] = useState<Record<string, ClueSuggestion>>({});
 
   const locked = isLocked(editing);
   const set = (patch: Partial<FormState>) => setForm((prev) => ({ ...prev, ...patch }));
@@ -216,6 +227,7 @@ export function TreasureHuntsPage() {
   }
 
   function openCreate() {
+    setAiSuggestions({});
     setEditing(null);
     setForm(emptyForm);
     setTreasures([]);
@@ -228,6 +240,7 @@ export function TreasureHuntsPage() {
   }
 
   async function openEdit(h: HuntRow) {
+    setAiSuggestions({});
     setEditing(h);
     setSlugTouched(true);
     setReadiness(null);
@@ -304,6 +317,41 @@ export function TreasureHuntsPage() {
       [next[i], next[j]] = [next[j], next[i]];
       return next;
     });
+  }
+
+  async function suggestClues(only?: string) {
+    if (!session?.access_token) {
+      notification.error('Unauthorized', 'Please sign in again.');
+      return;
+    }
+    const targets = treasures.filter((t) => !only || t.productId === only);
+    if (!targets.length) return;
+    setAiBusy(only ?? 'all');
+    try {
+      const functionsBase = import.meta.env.VITE_NETLIFY_FUNCTIONS_BASE || '/.netlify/functions';
+      const res = await fetch(`${functionsBase}/admin-ai-treasure-clues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({
+          products: targets.map((t) => ({ product_id: t.productId, current_clue: t.clueText })),
+          hunt_title: form.public_title,
+          community_name: form.community_name,
+          difficulty: aiDifficulty,
+          context: aiNotes,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!json.success) throw new Error(json.error || json.message || 'AI suggestions failed');
+      const next: Record<string, ClueSuggestion> = {};
+      for (const sug of json.data.suggestions as ({ product_id: string } & ClueSuggestion)[]) {
+        next[sug.product_id] = { clues: sug.clues, category_hint: sug.category_hint };
+      }
+      setAiSuggestions((prev) => ({ ...prev, ...next }));
+    } catch (err: any) {
+      notification.error('AI clue assistant', err?.message || 'Failed to suggest clues');
+    } finally {
+      setAiBusy(null);
+    }
   }
 
   function updateTreasure(i: number, patch: Partial<TreasureDraft>) {
@@ -638,6 +686,37 @@ export function TreasureHuntsPage() {
                   Players answer them in this order.
                 </p>
 
+                {!locked && treasures.length > 0 && (
+                  <div className="rounded-lg border border-purple-200 bg-purple-50/60 p-3 space-y-2">
+                    <div className="flex items-center gap-2 text-sm font-medium text-purple-900">
+                      <Sparkles className="w-4 h-4 text-purple-500" /> AI clue assistant
+                    </div>
+                    <p className="text-xs text-purple-900/80">
+                      Suggests clues from each product's catalogue details and checks them against similar products, so a clue points to one product.
+                      Always read them before using: you're responsible for the final wording.
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-[10rem_1fr_auto] gap-2 items-end">
+                      <div>
+                        <label className={labelCls}>Difficulty</label>
+                        <select className={inputCls} value={aiDifficulty} onChange={(e) => setAiDifficulty(e.target.value as 'easy' | 'medium' | 'hard')}>
+                          <option value="easy">Easy</option>
+                          <option value="medium">Medium</option>
+                          <option value="hard">Hard</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>Notes for the AI (optional)</label>
+                        <input className={inputCls} placeholder="e.g. Christmas theme, players are students" value={aiNotes} onChange={(e) => setAiNotes(e.target.value)} />
+                      </div>
+                      <button onClick={() => suggestClues()} disabled={aiBusy !== null}
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 bg-purple-600 text-white rounded-lg text-sm hover:bg-purple-700 disabled:opacity-60">
+                        {aiBusy === 'all' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                        Suggest clues for all
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {treasures.map((t, i) => (
                   <div key={t.productId} className="border border-gray-200 rounded-lg p-3 space-y-2">
                     <div className="flex items-center justify-between">
@@ -652,6 +731,31 @@ export function TreasureHuntsPage() {
                     </div>
                     <textarea rows={2} disabled={locked} className={inputCls} placeholder="I keep you cool even when the power goes off…"
                       value={t.clueText} onChange={(e) => updateTreasure(i, { clueText: e.target.value })} />
+                    {!locked && (
+                      <div className="space-y-1.5">
+                        <button onClick={() => suggestClues(t.productId)} disabled={aiBusy !== null}
+                          className="flex items-center gap-1 text-xs font-medium text-purple-700 hover:text-purple-900 disabled:opacity-50">
+                          {aiBusy === t.productId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                          {aiSuggestions[t.productId] ? 'More suggestions' : t.clueText.trim() ? 'Improve with AI' : 'Suggest with AI'}
+                        </button>
+                        {aiSuggestions[t.productId] && (
+                          <div className="space-y-1">
+                            {aiSuggestions[t.productId].clues.map((c) => (
+                              <button key={c} onClick={() => updateTreasure(i, { clueText: c })}
+                                className={`block w-full text-left text-sm px-2.5 py-1.5 rounded-md border ${t.clueText === c ? 'border-purple-400 bg-purple-50' : 'border-gray-200 hover:border-purple-300 hover:bg-purple-50/50'}`}>
+                                {c}
+                              </button>
+                            ))}
+                            {aiSuggestions[t.productId].category_hint && aiSuggestions[t.productId].category_hint !== t.categoryHint && (
+                              <button onClick={() => updateTreasure(i, { categoryHint: aiSuggestions[t.productId].category_hint })}
+                                className="text-xs text-purple-700 hover:underline">
+                                Use hint: "{aiSuggestions[t.productId].category_hint}"
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <input disabled={locked} className={inputCls} placeholder="Category hint (optional)" value={t.categoryHint} onChange={(e) => updateTreasure(i, { categoryHint: e.target.value })} />
                       <input disabled={locked} className={inputCls} placeholder="Extra instructions (optional)" value={t.instructions} onChange={(e) => updateTreasure(i, { instructions: e.target.value })} />

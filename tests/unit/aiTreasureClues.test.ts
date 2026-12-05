@@ -4,7 +4,7 @@ vi.mock('../../netlify/functions/services/global-sourcing-utils.js', () => ({
   requireAdmin: vi.fn(), adminClient: {}, jsonResponse: vi.fn(), parseJsonBody: vi.fn(), headers: {},
 }));
 
-const { coreName, sanitizeClues, buildCluePrompt } = await import('../../netlify/functions/admin-ai-treasure-clues.js');
+const { coreName, sanitizeClues, buildCluePrompt, buildCopyPrompt } = await import('../../netlify/functions/admin-ai-treasure-clues.js');
 
 describe('admin-ai-treasure-clues helpers', () => {
   it('reduces a catalogue name to its searchable core', () => {
@@ -32,5 +32,20 @@ describe('admin-ai-treasure-clues helpers', () => {
     expect(prompt).toContain('look-alikes: Desk Fan');
     expect(prompt).toContain('improve on it): cool breeze');
     expect(prompt).toContain('Difficulty: hard');
+  });
+
+  it('gives the copy prompt the prize facts and current text, never product answers', () => {
+    const prompt = buildCopyPrompt({
+      huntTitle: 'Xmas Hunt', communityName: 'UNIBEN', startDate: '2026-12-20T09:00:00Z', endDate: null, clueCount: 5,
+      prize: { discount_type: 'percentage', discount_value: 50, shipping_discount_type: 'free', productNames: ['Solar Fan'], description: '' },
+      prizeValidDays: 14, current: { hero_headline: 'Find the treasure', description: '  ' }, context: 'student crowd',
+    });
+    expect(prompt).toContain('Prize voucher: 50% off, with a delivery discount');
+    expect(prompt).toContain('only works on: Solar Fan');
+    expect(prompt).toContain('valid for: 14 days');
+    expect(prompt).toContain('Closes: (not set)');
+    expect(prompt).toContain("current hero_headline (improve on it, keep its facts): Find the treasure");
+    expect(prompt).not.toContain('current description');
+    expect(buildCopyPrompt({ prize: null })).toContain('(no prize chosen yet)');
   });
 });

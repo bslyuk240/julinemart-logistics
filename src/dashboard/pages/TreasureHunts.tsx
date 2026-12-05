@@ -46,6 +46,25 @@ interface TreasureDraft {
 interface ClueSuggestion {
   clues: string[];
   category_hint: string;
+  instruction: string;
+}
+
+// Public page fields the AI can draft (mode "copy" of admin-ai-treasure-clues).
+const COPY_FIELDS = ['public_title', 'description', 'hero_headline', 'hero_subtitle', 'grand_prize_description'] as const;
+type CopyField = (typeof COPY_FIELDS)[number];
+// The function names the prize field prize_description.
+const copyKey = (f: CopyField) => (f === 'grand_prize_description' ? 'prize_description' : f);
+
+/** One AI draft under a form field, with a button to use it. */
+function AiPick({ value, current, onUse }: { value?: string; current: string; onUse: () => void }) {
+  if (!value || value === current) return null;
+  return (
+    <div className="mt-1.5 flex items-start gap-2 rounded-md border border-purple-200 bg-purple-50/60 px-2.5 py-1.5 text-sm">
+      <Sparkles className="w-3.5 h-3.5 mt-0.5 shrink-0 text-purple-500" />
+      <span className="flex-1 whitespace-pre-line text-gray-800">{value}</span>
+      <button onClick={onUse} className="shrink-0 text-xs font-medium text-purple-700 hover:underline">Use</button>
+    </div>
+  );
 }
 
 interface VoucherOption {
@@ -174,6 +193,7 @@ export function TreasureHuntsPage() {
   const [aiNotes, setAiNotes] = useState('');
   const [aiBusy, setAiBusy] = useState<string | null>(null); // 'all' or a product id
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, ClueSuggestion>>({});
+  const [copyDraft, setCopyDraft] = useState<Partial<Record<CopyField, string>>>({});
 
   const locked = isLocked(editing);
   const set = (patch: Partial<FormState>) => setForm((prev) => ({ ...prev, ...patch }));
@@ -228,6 +248,7 @@ export function TreasureHuntsPage() {
 
   function openCreate() {
     setAiSuggestions({});
+    setCopyDraft({});
     setEditing(null);
     setForm(emptyForm);
     setTreasures([]);
@@ -241,6 +262,7 @@ export function TreasureHuntsPage() {
 
   async function openEdit(h: HuntRow) {
     setAiSuggestions({});
+    setCopyDraft({});
     setEditing(h);
     setSlugTouched(true);
     setReadiness(null);
@@ -319,32 +341,35 @@ export function TreasureHuntsPage() {
     });
   }
 
+  /** POST to admin-ai-treasure-clues; returns `data` or throws with the server's message. */
+  async function callAi(body: Record<string, unknown>) {
+    if (!session?.access_token) throw new Error('Please sign in again.');
+    const functionsBase = import.meta.env.VITE_NETLIFY_FUNCTIONS_BASE || '/.netlify/functions';
+    const res = await fetch(`${functionsBase}/admin-ai-treasure-clues`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!json.success) throw new Error(json.error || json.message || 'AI request failed');
+    return json.data;
+  }
+
   async function suggestClues(only?: string) {
-    if (!session?.access_token) {
-      notification.error('Unauthorized', 'Please sign in again.');
-      return;
-    }
     const targets = treasures.filter((t) => !only || t.productId === only);
     if (!targets.length) return;
     setAiBusy(only ?? 'all');
     try {
-      const functionsBase = import.meta.env.VITE_NETLIFY_FUNCTIONS_BASE || '/.netlify/functions';
-      const res = await fetch(`${functionsBase}/admin-ai-treasure-clues`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({
-          products: targets.map((t) => ({ product_id: t.productId, current_clue: t.clueText })),
-          hunt_title: form.public_title,
-          community_name: form.community_name,
-          difficulty: aiDifficulty,
-          context: aiNotes,
-        }),
+      const data = await callAi({
+        products: targets.map((t) => ({ product_id: t.productId, current_clue: t.clueText })),
+        hunt_title: form.public_title,
+        community_name: form.community_name,
+        difficulty: aiDifficulty,
+        context: aiNotes,
       });
-      const json = await res.json().catch(() => ({}));
-      if (!json.success) throw new Error(json.error || json.message || 'AI suggestions failed');
       const next: Record<string, ClueSuggestion> = {};
-      for (const sug of json.data.suggestions as ({ product_id: string } & ClueSuggestion)[]) {
-        next[sug.product_id] = { clues: sug.clues, category_hint: sug.category_hint };
+      for (const sug of data.suggestions as ({ product_id: string } & ClueSuggestion)[]) {
+        next[sug.product_id] = { clues: sug.clues, category_hint: sug.category_hint, instruction: sug.instruction };
       }
       setAiSuggestions((prev) => ({ ...prev, ...next }));
     } catch (err: any) {
@@ -352,6 +377,39 @@ export function TreasureHuntsPage() {
     } finally {
       setAiBusy(null);
     }
+  }
+
+  async function draftCopy() {
+    setAiBusy('copy');
+    try {
+      const data = await callAi({
+        mode: 'copy',
+        hunt_title: form.public_title,
+        community_name: form.community_name,
+        start_date: form.start_date ? new Date(form.start_date).toISOString() : null,
+        end_date: form.end_date ? new Date(form.end_date).toISOString() : null,
+        clue_count: treasures.length,
+        prize_voucher_id: form.grand_prize_voucher_id || null,
+        prize_valid_days: form.prize_valid_days,
+        current: Object.fromEntries(COPY_FIELDS.map((f) => [copyKey(f), form[f]])),
+        context: aiNotes,
+      });
+      setCopyDraft(Object.fromEntries(COPY_FIELDS.map((f) => [f, data[copyKey(f)] || ''])));
+    } catch (err: any) {
+      notification.error('AI page text', err?.message || 'Failed to draft the page text');
+    } finally {
+      setAiBusy(null);
+    }
+  }
+
+  function applyCopy(fields: CopyField[]) {
+    const patch: Partial<FormState> = {};
+    for (const f of fields) if (copyDraft[f]) patch[f] = copyDraft[f];
+    if (patch.public_title) {
+      if (!slugTouched) patch.slug = slugify(patch.public_title);
+      if (!form.internal_name.trim()) patch.internal_name = patch.public_title;
+    }
+    set(patch);
   }
 
   function updateTreasure(i: number, patch: Partial<TreasureDraft>) {
@@ -608,10 +666,25 @@ export function TreasureHuntsPage() {
             <div className="p-6 space-y-8">
               <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <h3 className="md:col-span-2 text-sm font-semibold text-gray-900">Campaign</h3>
+                <div className="md:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-purple-200 bg-purple-50/60 px-3 py-2">
+                  <button onClick={draftCopy} disabled={aiBusy !== null}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white rounded-lg text-sm hover:bg-purple-700 disabled:opacity-60">
+                    {aiBusy === 'copy' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    Draft page text with AI
+                  </button>
+                  {COPY_FIELDS.some((f) => copyDraft[f] && copyDraft[f] !== form[f]) && (
+                    <button onClick={() => applyCopy([...COPY_FIELDS])} className="text-sm font-medium text-purple-700 hover:underline">Use all</button>
+                  )}
+                  <span className="flex-1 min-w-[14rem] text-xs text-purple-900/80">
+                    Drafts the title, rules, banner and prize text from the community, dates, clue count and prize set here.
+                    It never sees the answer products. Set those first for the best result.
+                  </span>
+                </div>
                 <div>
                   <label className={labelCls}>Public title</label>
                   <input className={inputCls} value={form.public_title} placeholder="Christmas Alumni Treasure Hunt"
                     onChange={(e) => set({ public_title: e.target.value, ...(slugTouched ? {} : { slug: slugify(e.target.value) }) })} />
+                  <AiPick value={copyDraft.public_title} current={form.public_title} onUse={() => applyCopy(['public_title'])} />
                 </div>
                 <div>
                   <label className={labelCls}>Internal name</label>
@@ -637,14 +710,17 @@ export function TreasureHuntsPage() {
                 <div className="md:col-span-2">
                   <label className={labelCls}>Description and rules (shown on the campaign page)</label>
                   <textarea rows={3} className={inputCls} value={form.description} onChange={(e) => set({ description: e.target.value })} />
+                  <AiPick value={copyDraft.description} current={form.description} onUse={() => applyCopy(['description'])} />
                 </div>
                 <div>
                   <label className={labelCls}>Banner headline</label>
                   <input className={inputCls} value={form.hero_headline} onChange={(e) => set({ hero_headline: e.target.value })} />
+                  <AiPick value={copyDraft.hero_headline} current={form.hero_headline} onUse={() => applyCopy(['hero_headline'])} />
                 </div>
                 <div>
                   <label className={labelCls}>Banner subtitle</label>
                   <input className={inputCls} value={form.hero_subtitle} onChange={(e) => set({ hero_subtitle: e.target.value })} />
+                  <AiPick value={copyDraft.hero_subtitle} current={form.hero_subtitle} onUse={() => applyCopy(['hero_subtitle'])} />
                 </div>
                 <div className="md:col-span-2">
                   <label className={labelCls}>Banner image URL</label>
@@ -669,6 +745,7 @@ export function TreasureHuntsPage() {
                 <div>
                   <label className={labelCls}>Prize description (shown publicly)</label>
                   <input className={inputCls} value={form.grand_prize_description} placeholder="Rechargeable standing fan" onChange={(e) => set({ grand_prize_description: e.target.value })} />
+                  <AiPick value={copyDraft.grand_prize_description} current={form.grand_prize_description} onUse={() => applyCopy(['grand_prize_description'])} />
                 </div>
                 <div>
                   <label className={labelCls}>Winner voucher valid for (days)</label>
@@ -750,6 +827,12 @@ export function TreasureHuntsPage() {
                               <button onClick={() => updateTreasure(i, { categoryHint: aiSuggestions[t.productId].category_hint })}
                                 className="text-xs text-purple-700 hover:underline">
                                 Use hint: "{aiSuggestions[t.productId].category_hint}"
+                              </button>
+                            )}
+                            {aiSuggestions[t.productId].instruction && aiSuggestions[t.productId].instruction !== t.instructions && (
+                              <button onClick={() => updateTreasure(i, { instructions: aiSuggestions[t.productId].instruction })}
+                                className="block text-xs text-purple-700 hover:underline">
+                                Use instruction: "{aiSuggestions[t.productId].instruction}"
                               </button>
                             )}
                           </div>

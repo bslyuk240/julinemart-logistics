@@ -3,7 +3,7 @@
 
 import { checkRateLimit } from './services/rate-limit.js';
 import { supabase, buildCorsHeaders, isConfigured } from './helpers/giveawayHelpers.js';
-import { isUuid, mapRpcError, parseJson, requireVerifiedCustomer, json, errorResponse } from './services/treasureHunt.js';
+import { isUuid, mapRpcError, parseJson, requireVerifiedCustomer, json, errorResponse, normalizeAppEnv, checkAppEnvironment } from './services/treasureHunt.js';
 
 export async function handler(event) {
   const headers = buildCorsHeaders(event.headers?.origin || event.headers?.Origin || '');
@@ -21,6 +21,10 @@ export async function handler(event) {
   const who = await requireVerifiedCustomer(event);
   if (who.error) return errorResponse(headers, who.error);
 
+  const appEnv = normalizeAppEnv(body?.app_env);
+  const envError = await checkAppEnvironment(supabase, body.campaign_id, appEnv);
+  if (envError) return errorResponse(headers, envError);
+
   const source = typeof body.source === 'string' ? body.source.trim().slice(0, 100) || null : null;
   const { data, error } = await supabase.rpc('th_join', {
     p_campaign_id: body.campaign_id,
@@ -33,5 +37,13 @@ export async function handler(event) {
     if (mapped.statusCode === 500) console.error('[treasure-hunt-join]', error.message);
     return errorResponse(headers, mapped);
   }
+  // Reporting only; a failure here must not undo the join.
+  const { error: envErr } = await supabase
+    .from('treasure_hunt_participants')
+    .update({ app_environment: appEnv })
+    .eq('campaign_id', body.campaign_id)
+    .eq('customer_id', who.customerId)
+    .is('app_environment', null);
+  if (envErr) console.error('[treasure-hunt-join] app_environment', envErr.message);
   return json(200, headers, { success: true, progress: data });
 }

@@ -8,7 +8,7 @@
 
 import { checkRateLimit } from './services/rate-limit.js';
 import { supabase, buildCorsHeaders, isConfigured } from './helpers/giveawayHelpers.js';
-import { isUuid, mapRpcError, parseJson, requireVerifiedCustomer, json, errorResponse } from './services/treasureHunt.js';
+import { isUuid, mapRpcError, parseJson, requireVerifiedCustomer, json, errorResponse, normalizeAppEnv, checkAppEnvironment } from './services/treasureHunt.js';
 
 export function parseSubmitBody(body) {
   if (!body) return null;
@@ -28,11 +28,16 @@ export async function handler(event) {
   const { limited, response } = await checkRateLimit(event, { name: 'treasure-hunt-submit', max: 60, window: '5 m', retryAfterSeconds: 120 });
   if (limited) return { ...response, headers: { ...response.headers, ...headers } };
 
-  const input = parseSubmitBody(parseJson(event.body));
+  const rawBody = parseJson(event.body);
+  const input = parseSubmitBody(rawBody);
   if (!input) return json(400, headers, { success: false, error: 'invalid_request' });
 
   const who = await requireVerifiedCustomer(event);
   if (who.error) return errorResponse(headers, who.error);
+
+  const appEnv = normalizeAppEnv(rawBody?.app_env);
+  const envError = await checkAppEnvironment(supabase, input.campaignId, appEnv);
+  if (envError) return errorResponse(headers, envError);
 
   const { data, error } = await supabase.rpc('th_submit_answer', {
     p_campaign_id: input.campaignId,

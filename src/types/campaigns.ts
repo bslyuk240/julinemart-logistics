@@ -309,7 +309,16 @@ export interface Campaign {
 
   // Treasure hunt fields — only meaningful when campaignKind is 'treasure_hunt'.
   communityName?: string | null;
+  // App-exclusive participation (campaigns.app_participation_mode etc.).
+  appParticipationMode?: AppParticipationMode;
+  allowedAppEnvironments?: AppEnvironment[];
+  referenceCode?: string | null;
 
   createdAt: string;
   updatedAt: string;
 }
+
+export type AppParticipationMode = 'off' | 'recommend' | 'require';
+/** Environments a campaign can allow (campaigns.allowed_app_environments). */
+export type AppEnvironment = 'android_native' | 'android_pwa' | 'ios_pwa' | 'desktop_pwa';
+
